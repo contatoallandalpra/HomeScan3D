@@ -1,0 +1,73 @@
+# HomeScan3D
+
+App pessoal para escanear a casa em 3D com o LiDAR do iPhone (RoomPlan, iOS 17+).
+Compila no GitHub Actions e instala pelo Windows com o Sideloadly. Não precisa de Mac.
+
+## O que o app faz (v1)
+
+- Escaneia um cômodo por vez e salva (Documents/rooms.json).
+- Junta os cômodos da mesma sessão numa casa só (StructureBuilder).
+- Mostra o modelo em 3D e em AR pelo Quick Look, que já tem o botão de compartilhar.
+- Exporta USDZ e OBJ para Arquivos › No meu iPhone › HomeScan3D › Exports.
+
+## 1. Compilar no GitHub
+
+1. Crie um repositório **público** no GitHub. Em repositório público o build é gratuito.
+2. Suba todos os arquivos, incluindo a pasta `.github`:
+   ```
+   git init && git add . && git commit -m "HomeScan3D v1"
+   git branch -M main
+   git remote add origin https://github.com/SEU_USUARIO/HomeScan3D.git
+   git push -u origin main
+   ```
+3. Na aba **Actions**, o workflow "Build IPA" roda sozinho a cada push (leva uns 5 a 10 minutos).
+4. Quando terminar, abra o build e baixe o artefato **HomeScan3D-ipa**. Ele vem em zip; extraia o `HomeScan3D.ipa`.
+
+Se o build falhar, abra o passo com erro, copie o log e me mande.
+Este código não pôde ser compilado antes da entrega, porque o SDK do iOS só roda em macOS.
+
+## 2. Instalar no iPhone (Windows)
+
+1. Instale o **iTunes** e o **iCloud** pelo site da Apple (não pela Microsoft Store).
+2. Instale o **Sideloadly** (sideloadly.io).
+3. Conecte o iPhone pelo cabo e toque em "Confiar" no celular.
+4. Arraste o `.ipa` para o Sideloadly, digite seu Apple ID e clique em **Start**.
+5. No iPhone:
+   - Ajustes › Privacidade e Segurança › **Modo de Desenvolvedor** › ativar (o iPhone reinicia).
+   - Ajustes › Geral › VPN e Gerenciamento de Dispositivos › confie no seu Apple ID.
+
+Com Apple ID gratuito, o app expira em 7 dias. Para renovar, reinstale pelo Sideloadly **por cima**,
+sem apagar o app, e os scans continuam lá.
+
+## 3. Como escanear bem
+
+- **Escaneie a casa inteira numa sessão só, sem fechar o app.** Só os cômodos da mesma sessão podem ser juntados.
+- Passe de um cômodo para o outro **andando pela porta**, com o celular apontado à frente.
+  Isso mantém o rastreamento entre os cômodos.
+- Ande devagar, com boa iluminação, e passe a câmera por todas as paredes, pelo chão perto dos móveis, pelas portas e janelas.
+- Em cada cômodo, toque em **Concluir**, espere o processamento, depois em **Salvar cômodo**.
+- Com 2 ou mais cômodos na sessão, aparece **Montar casa**.
+- Toque num cômodo para ver em 3D. Segure o dedo sobre ele para exportar OBJ ou apagar.
+
+## Estrutura
+
+```
+project.yml                     XcodeGen (gera o .xcodeproj no build)
+.github/workflows/build.yml     build na nuvem + empacota o .ipa
+Sources/
+  App/HomeScan3DApp.swift
+  Models/ScannedRoom.swift      cômodo salvo + agrupamento por sessão
+  Storage/ProjectStore.swift    persistência em JSON
+  Scan/ScanSession.swift        ARSession compartilhada entre cômodos
+  Scan/RoomCaptureContainer.swift  RoomCaptureView dentro do SwiftUI
+  Merge/HouseBuilder.swift      StructureBuilder
+  Views/HomeView.swift          lista, montar casa, preview
+  Views/ScanScreen.swift        tela de captura
+  Export/Exporter.swift         USDZ e OBJ
+```
+
+## Ideias para a v2
+
+- Planta baixa 2D com medidas.
+- Salvar o ARWorldMap para continuar um scan depois de fechar o app.
+- Trocar as caixas dos móveis por modelos 3D (`CapturedRoom.ModelProvider`).
