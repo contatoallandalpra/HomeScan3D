@@ -11,15 +11,21 @@ final class ProjectStore: ObservableObject {
         didSet { rebuildCaches() }
     }
     @Published private(set) var sessionGroups: [SessionGroup] = []
+    @Published private(set) var meta = StoreMeta()
 
     private var summaries: [UUID: String] = [:]
     private let fileURL: URL
+    private let metaURL: URL
     private let ioQueue = DispatchQueue(label: "HomeScan3D.store", qos: .utility)
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         fileURL = docs.appendingPathComponent("rooms.json")
+        metaURL = docs.appendingPathComponent("meta.json")
         load()
+        if let data = try? Data(contentsOf: metaURL), let decoded = try? JSONDecoder().decode(StoreMeta.self, from: data) {
+            meta = decoded
+        }
         rebuildCaches()
     }
 
@@ -37,7 +43,43 @@ final class ProjectStore: ObservableObject {
 
     func delete(ids: [UUID]) {
         rooms.removeAll { ids.contains($0.id) }
+        for id in ids { meta.edits[id] = nil }
         save()
+        saveMeta()
+    }
+
+    func rename(roomID: UUID, to name: String) {
+        guard let i = rooms.firstIndex(where: { $0.id == roomID }) else { return }
+        rooms[i].name = name
+        summaries[roomID] = nil
+        save()
+    }
+
+    func houseName(for sessionID: UUID) -> String? { meta.houseNames[sessionID] }
+
+    func setHouseName(_ name: String, for sessionID: UUID) {
+        meta.houseNames[sessionID] = name
+        saveMeta()
+    }
+
+    /// Ajustes da planta de um cômodo (id do cômodo) ou da casa (id da sessão).
+    func edits(for id: UUID) -> PlanEdits { meta.edits[id] ?? PlanEdits() }
+
+    func setEdits(_ edits: PlanEdits, for id: UUID) {
+        meta.edits[id] = edits.isEmpty ? nil : edits
+        saveMeta()
+    }
+
+    private func saveMeta() {
+        let snapshot = meta
+        let url = metaURL
+        ioQueue.async {
+            do {
+                try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+            } catch {
+                print("Falha ao salvar meta.json: \(error)")
+            }
+        }
     }
 
     private func rebuildCaches() {
@@ -69,4 +111,10 @@ final class ProjectStore: ObservableObject {
             }
         }
     }
+}
+
+/// Nomes das casas montadas e ajustes manuais das plantas (Documents/meta.json).
+struct StoreMeta: Codable {
+    var houseNames: [UUID: String] = [:]
+    var edits: [UUID: PlanEdits] = [:]
 }

@@ -14,9 +14,45 @@ struct PlanSegment {
 }
 
 /// Contorno de um móvel visto de cima.
+/// Cantos na ordem (-x,-z), (+x,-z), (+x,+z), (-x,+z) do sistema local do móvel,
+/// o que permite desenhar símbolos (travesseiros, assento…) orientados.
 struct PlanBox {
+    var id: Int
     var corners: [CGPoint]
-    var name: String
+    var category: String
+    var height: Double
+
+    var name: String { PlanCatalog.name(category) }
+
+    var center: CGPoint {
+        let n = CGFloat(corners.count)
+        return CGPoint(x: corners.reduce(0) { $0 + $1.x } / n, y: corners.reduce(0) { $0 + $1.y } / n)
+    }
+
+    /// Largura (eixo x local) e profundidade (eixo z local), em metros.
+    var width: CGFloat { hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y) }
+    var depth: CGFloat { hypot(corners[3].x - corners[0].x, corners[3].y - corners[0].y) }
+
+    /// Ponto do móvel em coordenadas relativas: s ao longo da largura, t da profundidade (0…1).
+    func local(_ s: CGFloat, _ t: CGFloat) -> CGPoint {
+        let c0 = corners[0], c1 = corners[1], c3 = corners[3]
+        return CGPoint(x: c0.x + (c1.x - c0.x) * s + (c3.x - c0.x) * t,
+                       y: c0.y + (c1.y - c0.y) * s + (c3.y - c0.y) * t)
+    }
+
+    func contains(_ p: CGPoint) -> Bool {
+        var inside = false
+        var j = corners.count - 1
+        for i in corners.indices {
+            let a = corners[i], b = corners[j]
+            if (a.y > p.y) != (b.y > p.y),
+               p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+                inside.toggle()
+            }
+            j = i
+        }
+        return inside
+    }
 }
 
 /// Piso de um cômodo: polígono, área e centro.
@@ -51,42 +87,64 @@ struct FloorPlan {
     private(set) var objects: [PlanBox] = []
     private(set) var areas: [PlanArea] = []
 
+    /// Ângulo (radianos) aplicado ao mundo para chegar na planta.
+    private(set) var rotation: Double = 0
+
     init(room: CapturedRoom) {
-        self.init(
-            walls: room.walls, doors: room.doors, windows: room.windows,
-            openings: room.openings, objects: room.objects, floors: room.floors
-        )
+        self.init(geometry: ScanGeometry(room: room))
     }
 
     init(structure: CapturedStructure) {
-        self.init(
-            walls: structure.walls, doors: structure.doors, windows: structure.windows,
-            openings: structure.openings, objects: structure.objects, floors: structure.floors
-        )
+        self.init(geometry: ScanGeometry(structure: structure))
     }
 
-    private init(
-        walls: [CapturedRoom.Surface],
-        doors: [CapturedRoom.Surface],
-        windows: [CapturedRoom.Surface],
-        openings: [CapturedRoom.Surface],
-        objects: [CapturedRoom.Object],
-        floors: [CapturedRoom.Surface]
-    ) {
-        self.walls = walls.map(Self.segment)
-        self.doors = doors.map(Self.segment)
-        self.windows = windows.map(Self.segment)
-        self.openings = openings.map(Self.segment)
-        self.objects = objects.map(Self.box)
-
-        let wallBounds = Self.bounds(of: self.walls.flatMap { [$0.a, $0.b] })
-        self.areas = floors.compactMap { Self.area(of: $0, near: wallBounds) }
+    init(geometry g: ScanGeometry) {
+        walls = g.walls.map(Self.segment)
+        doors = g.doors.map(Self.segment)
+        windows = g.windows.map(Self.segment)
+        openings = g.openings.map(Self.segment)
+        objects = g.objects.enumerated().map { Self.box($0.element, id: $0.offset) }
+        areas = Self.floorPolygons(g).map {
+            PlanArea(polygon: $0, area: abs(Self.shoelace($0)), perimeter: Self.perimeter($0), centroid: Self.centroid($0))
+        }
 
         // Alinha a parede mais longa com o eixo horizontal.
-        if let longest = self.walls.max(by: { $0.length < $1.length }) {
+        if let longest = walls.max(by: { $0.length < $1.length }) {
             let angle = atan2(Double(longest.b.y - longest.a.y), Double(longest.b.x - longest.a.x))
-            rotate(by: -angle)
+            rotation = -angle
+            rotate(by: rotation)
         }
+    }
+
+    /// Pisos vistos de cima, em coordenadas do mundo (x, z), antes de girar.
+    static func floorPolygons(_ g: ScanGeometry) -> [[CGPoint]] {
+        let wallBounds = bounds(of: g.walls.map(segment).flatMap { [$0.a, $0.b] })
+        return g.floors.compactMap { polygon(of: $0, near: wallBounds) }
+    }
+
+    /// Aplica os ajustes manuais aos móveis.
+    func applying(_ edits: PlanEdits) -> FloorPlan {
+        guard !edits.isEmpty else { return self }
+        var copy = self
+        copy.objects = objects.compactMap { box in
+            guard !edits.removed.contains(box.id) else { return nil }
+            var b = box
+            let quarter = ((edits.turns[box.id] ?? 0) % 4 + 4) % 4
+            if quarter != 0 {
+                let c = box.center
+                let angle = Double(quarter) * .pi / 2
+                let cs = CGFloat(cos(angle)), sn = CGFloat(sin(angle))
+                b.corners = box.corners.map {
+                    let x = $0.x - c.x, y = $0.y - c.y
+                    return CGPoint(x: c.x + x * cs - y * sn, y: c.y + x * sn + y * cs)
+                }
+            }
+            if let o = edits.offsets[box.id] {
+                b.corners = b.corners.map { CGPoint(x: $0.x + o.x, y: $0.y + o.y) }
+            }
+            return b
+        }
+        return copy
     }
 
     // MARK: - Medidas
@@ -124,7 +182,7 @@ struct FloorPlan {
         return CGPoint(x: Double(p.x), y: Double(p.z))
     }
 
-    private static func segment(_ surface: CapturedRoom.Surface) -> PlanSegment {
+    private static func segment(_ surface: ScanElement) -> PlanSegment {
         let half = surface.dimensions.x / 2
         return PlanSegment(
             a: project(surface.transform, SIMD3(-half, 0, 0)),
@@ -134,18 +192,20 @@ struct FloorPlan {
         )
     }
 
-    private static func box(_ object: CapturedRoom.Object) -> PlanBox {
+    private static func box(_ object: ScanElement, id: Int) -> PlanBox {
         let w = object.dimensions.x / 2
         let d = object.dimensions.z / 2
         let corners = [SIMD3<Float>(-w, 0, -d), SIMD3(w, 0, -d), SIMD3(w, 0, d), SIMD3(-w, 0, d)]
         return PlanBox(
+            id: id,
             corners: corners.map { project(object.transform, $0) },
-            name: objectName(object.category)
+            category: object.category,
+            height: Double(object.dimensions.y)
         )
     }
 
-    private static func area(of floor: CapturedRoom.Surface, near wallBounds: CGRect) -> PlanArea? {
-        var local = floor.polygonCorners
+    private static func polygon(of floor: ScanElement, near wallBounds: CGRect) -> [CGPoint]? {
+        var local = floor.polygon
         if local.count < 3 {
             let w = floor.dimensions.x / 2
             // O piso é um plano; usa o eixo local com a maior dimensão restante.
@@ -170,9 +230,8 @@ struct FloorPlan {
             }
         }
 
-        let area = abs(shoelace(polygon))
-        guard area > 0.05 else { return nil }
-        return PlanArea(polygon: polygon, area: area, perimeter: perimeter(polygon), centroid: centroid(polygon))
+        guard abs(shoelace(polygon)) > 0.05 else { return nil }
+        return polygon
     }
 
     private mutating func rotate(by angle: Double) {
@@ -188,7 +247,7 @@ struct FloorPlan {
         doors = doors.map(rs)
         windows = windows.map(rs)
         openings = openings.map(rs)
-        objects = objects.map { PlanBox(corners: $0.corners.map(rp), name: $0.name) }
+        objects = objects.map { var b = $0; b.corners = $0.corners.map(rp); return b }
         areas = areas.map {
             PlanArea(polygon: $0.polygon.map(rp), area: $0.area, perimeter: $0.perimeter, centroid: rp($0.centroid))
         }
@@ -232,16 +291,6 @@ struct FloorPlan {
         return CGPoint(x: sx / n, y: sy / n)
     }
 
-    private static func objectName(_ category: CapturedRoom.Object.Category) -> String {
-        let names: [String: String] = [
-            "storage": "Armário", "refrigerator": "Geladeira", "stove": "Fogão", "bed": "Cama",
-            "sink": "Pia", "washerDryer": "Lavadora", "toilet": "Vaso", "bathtub": "Banheira",
-            "oven": "Forno", "dishwasher": "Lava-louças", "table": "Mesa", "sofa": "Sofá",
-            "chair": "Cadeira", "fireplace": "Lareira", "television": "TV", "stairs": "Escada",
-        ]
-        let key = String(describing: category)
-        return names[key] ?? key
-    }
 }
 
 // MARK: - Formatação

@@ -12,6 +12,10 @@ Compila no GitHub Actions e instala pelo Windows com o Sideloadly. Não precisa 
 - Exporta a planta em PDF e PNG.
 - Mostra o modelo em 3D e em AR pelo Quick Look, que já tem o botão de compartilhar.
 - Exporta USDZ, OBJ e a planta para Arquivos › No meu iPhone › HomeScan3D › Exports.
+- Tela de resultado escura com **3D interativo** (girar, zoom, tela cheia), **planta com símbolos**
+  (portas com arco, janelas, móveis), **edição da planta** (mover, girar e remover móveis),
+  contagem de paredes/portas/janelas/objetos, objetos detectados, renomear, AR em tamanho real e compartilhar.
+- **Apartamento de exemplo** embutido para ver tudo sem escanear.
 
 ## 1. Compilar no GitHub
 
@@ -69,9 +73,18 @@ Sources/
   Merge/HouseBuilder.swift      StructureBuilder
   Views/HomeView.swift          lista, montar casa, preview
   Views/ScanScreen.swift        tela de captura
-  Views/PlanDetailView.swift    planta, medidas e exportações
+  Views/ScanResultView.swift    resultado do scan: 3D, planta, estatísticas, AR e exportações
+  Views/InteractivePlanView.swift  planta com zoom, pan e edição dos móveis
+  Views/ResultComponents.swift  estatísticas, objetos detectados, medidas, compartilhar
+  Models/ScanGeometry.swift     geometria do scan (RoomPlan ou exemplo)
+  Models/SampleApartment.swift  apartamento de exemplo embutido
+  Models/PlanEdits.swift        ajustes manuais da planta
+  Scene3D/DollhouseBuilder.swift  modelo 3D "casa de bonecas" (SceneKit)
+  Scene3D/DollhouseView.swift   visualização 3D interativa
   Plan/FloorPlan.swift          geometria da planta e cálculo das medidas
-  Plan/FloorPlanView.swift      desenho da planta
+  Plan/FloorPlanView.swift      desenho da planta (portas com arco, janelas, cotas)
+  Plan/FurnitureSymbol.swift    símbolos de móveis em planta
+  Plan/PlanCatalog.swift        nomes e ícones das categorias de móveis
   Export/Exporter.swift         USDZ, OBJ e planta em PDF/PNG
 ```
 

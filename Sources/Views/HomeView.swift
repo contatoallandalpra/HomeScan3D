@@ -36,20 +36,33 @@ struct HomeView: View {
     @ViewBuilder
     private var content: some View {
         if !RoomCaptureSession.isSupported {
-            ContentUnavailableView(
-                "Aparelho sem LiDAR",
-                systemImage: "exclamationmark.triangle",
-                description: Text("O RoomPlan precisa de um iPhone ou iPad Pro com LiDAR.")
-            )
+            ContentUnavailableView {
+                Label("Aparelho sem LiDAR", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text("O RoomPlan precisa de um iPhone ou iPad Pro com LiDAR.")
+            } actions: {
+                sampleLink
+            }
         } else if store.rooms.isEmpty {
-            ContentUnavailableView(
-                "Nenhum cômodo ainda",
-                systemImage: "cube.transparent",
-                description: Text("Toque na câmera para escanear. Para juntar os cômodos numa casa, escaneie todos em sequência sem sair do scanner, usando \"Próximo cômodo\".")
-            )
+            ContentUnavailableView {
+                Label("Nenhum cômodo ainda", systemImage: "cube.transparent")
+            } description: {
+                Text("Toque na câmera para escanear. Para juntar os cômodos numa casa, escaneie todos em sequência sem sair do scanner, usando \"Próximo cômodo\".")
+            } actions: {
+                sampleLink
+            }
         } else {
             roomList
         }
+    }
+
+    private var sampleLink: some View {
+        NavigationLink {
+            ScanResultView(subject: .sample)
+        } label: {
+            Label("Ver apartamento de exemplo", systemImage: "building.2")
+        }
+        .buttonStyle(.borderedProminent)
     }
 
     private var roomList: some View {
@@ -58,7 +71,7 @@ struct HomeView: View {
                 Section {
                     ForEach(group.rooms) { item in
                         NavigationLink {
-                            PlanDetailView(subject: .room(item))
+                            ScanResultView(subject: .room(item))
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.name).font(.body)
@@ -75,14 +88,25 @@ struct HomeView: View {
 
                     if group.rooms.count >= 2 {
                         NavigationLink {
-                            PlanDetailView(subject: .house(group))
+                            ScanResultView(subject: .house(group))
                         } label: {
-                            Label("Montar casa com \(group.rooms.count) cômodos", systemImage: "house.fill")
+                            Label(store.houseName(for: group.id) ?? "Montar casa com \(group.rooms.count) cômodos",
+                                  systemImage: "house.fill")
                         }
                     }
                 } header: {
                     Text(header(for: group))
                 }
+            }
+
+            Section {
+                NavigationLink {
+                    ScanResultView(subject: .sample)
+                } label: {
+                    Label("Apartamento de exemplo", systemImage: "building.2")
+                }
+            } footer: {
+                Text("Mostra o 3D, a planta e as exportações com um apartamento pronto.")
             }
         }
     }

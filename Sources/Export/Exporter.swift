@@ -1,17 +1,20 @@
 import Foundation
 import ModelIO
 import RoomPlan
+import SceneKit
 import SwiftUI
 import UIKit
 
 enum ExportError: LocalizedError {
     case objNotSupported
     case renderFailed
+    case unavailable
 
     var errorDescription: String? {
         switch self {
         case .objNotSupported: return "Este aparelho não consegue exportar OBJ."
-        case .renderFailed: return "Não foi possível desenhar a planta."
+        case .renderFailed: return "Não foi possível gerar o arquivo."
+        case .unavailable: return "O modelo ainda não está pronto."
         }
     }
 }
@@ -27,6 +30,15 @@ enum Exporter {
     static func usdz(structure: CapturedStructure, name: String) throws -> URL {
         let url = try fileURL(name, ext: "usdz")
         try structure.export(to: url)
+        return url
+    }
+
+    /// USDZ a partir da cena 3D do app (usado no apartamento de exemplo).
+    static func usdz(scene: SCNScene, name: String) throws -> URL {
+        let url = try fileURL(name, ext: "usdz")
+        guard scene.write(to: url, options: nil, delegate: nil, progressHandler: nil) else {
+            throw ExportError.renderFailed
+        }
         return url
     }
 
@@ -53,9 +65,9 @@ enum Exporter {
         return url
     }
 
-    /// Salva a planta com as medidas em PDF e PNG. Devolve o PDF.
+    /// Salva a planta com as medidas em PDF e PNG.
     @MainActor
-    static func floorPlan(_ plan: FloorPlan, title: String, name: String) throws -> URL {
+    static func floorPlan(_ plan: FloorPlan, title: String, name: String) throws -> (pdf: URL, png: URL?) {
         let page = PlanSheet(plan: plan, title: title)
             .environment(\.colorScheme, .light)
         let renderer = ImageRenderer(content: page)
@@ -74,11 +86,13 @@ enum Exporter {
         guard rendered else { throw ExportError.renderFailed }
 
         renderer.scale = 2
+        var pngURL: URL?
         if let png = renderer.uiImage?.pngData() {
-            let pngURL = try fileURL(name + " - planta", ext: "png")
-            try png.write(to: pngURL, options: .atomic)
+            let url = try fileURL(name + " - planta", ext: "png")
+            try png.write(to: url, options: .atomic)
+            pngURL = url
         }
-        return pdfURL
+        return (pdfURL, pngURL)
     }
 
     private static func fileURL(_ name: String, ext: String) throws -> URL {

@@ -8,6 +8,8 @@ struct HomeScan3DApp: App {
         WindowGroup {
             HomeView()
                 .environmentObject(store)
+                .preferredColorScheme(.dark)
+                .tint(.hsAccent)
         }
     }
 }
