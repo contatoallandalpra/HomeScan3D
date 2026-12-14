@@ -7,8 +7,11 @@ Compila no GitHub Actions e instala pelo Windows com o Sideloadly. Não precisa 
 
 - Escaneia um cômodo por vez e salva (Documents/rooms.json).
 - Junta os cômodos da mesma sessão numa casa só (StructureBuilder).
+- Mostra a **planta baixa 2D com medidas**: comprimento de cada parede, área do piso, perímetro,
+  pé-direito e dimensões do cômodo (ou da casa montada).
+- Exporta a planta em PDF e PNG.
 - Mostra o modelo em 3D e em AR pelo Quick Look, que já tem o botão de compartilhar.
-- Exporta USDZ e OBJ para Arquivos › No meu iPhone › HomeScan3D › Exports.
+- Exporta USDZ, OBJ e a planta para Arquivos › No meu iPhone › HomeScan3D › Exports.
 
 ## 1. Compilar no GitHub
 
@@ -41,13 +44,16 @@ sem apagar o app, e os scans continuam lá.
 
 ## 3. Como escanear bem
 
-- **Escaneie a casa inteira numa sessão só, sem fechar o app.** Só os cômodos da mesma sessão podem ser juntados.
+- **Escaneie a casa inteira sem sair do scanner.** Só os cômodos da mesma sessão podem ser juntados.
+  Ao tocar em **Sair** ou **Terminar**, a câmera e o LiDAR são desligados e a sessão acaba.
+- Em cada cômodo, toque em **Concluir**, espere o processamento (aparecem área e dimensões),
+  depois em **Salvar cômodo**. Em seguida, **Próximo cômodo** ou **Terminar**.
 - Passe de um cômodo para o outro **andando pela porta**, com o celular apontado à frente.
   Isso mantém o rastreamento entre os cômodos.
 - Ande devagar, com boa iluminação, e passe a câmera por todas as paredes, pelo chão perto dos móveis, pelas portas e janelas.
-- Em cada cômodo, toque em **Concluir**, espere o processamento, depois em **Salvar cômodo**.
-- Com 2 ou mais cômodos na sessão, aparece **Montar casa**.
-- Toque num cômodo para ver em 3D. Segure o dedo sobre ele para exportar OBJ ou apagar.
+- Toque num cômodo para ver a planta com as medidas, o 3D/AR e as exportações.
+- Com 2 ou mais cômodos na sessão, aparece **Montar casa**, que mostra a planta da casa inteira.
+- Arraste o cômodo para a esquerda (ou segure o dedo) para apagar.
 
 ## Estrutura
 
@@ -63,11 +69,13 @@ Sources/
   Merge/HouseBuilder.swift      StructureBuilder
   Views/HomeView.swift          lista, montar casa, preview
   Views/ScanScreen.swift        tela de captura
-  Export/Exporter.swift         USDZ e OBJ
+  Views/PlanDetailView.swift    planta, medidas e exportações
+  Plan/FloorPlan.swift          geometria da planta e cálculo das medidas
+  Plan/FloorPlanView.swift      desenho da planta
+  Export/Exporter.swift         USDZ, OBJ e planta em PDF/PNG
 ```
 
 ## Ideias para a v2
 
-- Planta baixa 2D com medidas.
 - Salvar o ARWorldMap para continuar um scan depois de fechar o app.
 - Trocar as caixas dos móveis por modelos 3D (`CapturedRoom.ModelProvider`).

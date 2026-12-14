@@ -1,13 +1,17 @@
 import Foundation
 import ModelIO
 import RoomPlan
+import SwiftUI
+import UIKit
 
 enum ExportError: LocalizedError {
     case objNotSupported
+    case renderFailed
 
     var errorDescription: String? {
         switch self {
         case .objNotSupported: return "Este aparelho não consegue exportar OBJ."
+        case .renderFailed: return "Não foi possível desenhar a planta."
         }
     }
 }
@@ -26,6 +30,19 @@ enum Exporter {
         return url
     }
 
+    /// USDZ para visualizar no Quick Look, guardado em cache pelo id do cômodo.
+    /// Só é gerado na primeira vez; depois abre na hora.
+    static func previewUSDZ(room: CapturedRoom, id: UUID) throws -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let folder = caches.appendingPathComponent("Previews", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(id.uuidString).appendingPathExtension("usdz")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try room.export(to: url)
+        }
+        return url
+    }
+
     /// Converte um USDZ já exportado para OBJ via ModelIO.
     static func obj(from usdzURL: URL) throws -> URL {
         guard MDLAsset.canExportFileExtension("obj") else { throw ExportError.objNotSupported }
@@ -34,6 +51,34 @@ enum Exporter {
         try? FileManager.default.removeItem(at: url)
         try asset.export(to: url)
         return url
+    }
+
+    /// Salva a planta com as medidas em PDF e PNG. Devolve o PDF.
+    @MainActor
+    static func floorPlan(_ plan: FloorPlan, title: String, name: String) throws -> URL {
+        let page = PlanSheet(plan: plan, title: title)
+            .environment(\.colorScheme, .light)
+        let renderer = ImageRenderer(content: page)
+
+        let pdfURL = try fileURL(name + " - planta", ext: "pdf")
+        var rendered = false
+        renderer.render { size, draw in
+            var box = CGRect(origin: .zero, size: size)
+            guard let ctx = CGContext(pdfURL as CFURL, mediaBox: &box, nil) else { return }
+            ctx.beginPDFPage(nil)
+            draw(ctx)
+            ctx.endPDFPage()
+            ctx.closePDF()
+            rendered = true
+        }
+        guard rendered else { throw ExportError.renderFailed }
+
+        renderer.scale = 2
+        if let png = renderer.uiImage?.pngData() {
+            let pngURL = try fileURL(name + " - planta", ext: "png")
+            try png.write(to: pngURL, options: .atomic)
+        }
+        return pdfURL
     }
 
     private static func fileURL(_ name: String, ext: String) throws -> URL {
@@ -47,5 +92,44 @@ enum Exporter {
         let url = folder.appendingPathComponent(safe).appendingPathExtension(ext)
         try? FileManager.default.removeItem(at: url)
         return url
+    }
+}
+
+/// Folha da planta usada no PDF/PNG: título, desenho e tabela de medidas.
+private struct PlanSheet: View {
+    let plan: FloorPlan
+    let title: String
+
+    var body: some View {
+        let m = plan.measurements
+        VStack(alignment: .leading, spacing: 16) {
+            Text(title).font(.title.bold())
+            FloorPlanView(plan: plan)
+                .frame(width: 760, height: 760)
+                .border(Color.gray.opacity(0.4))
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(PlanFormat.lines(m).enumerated()), id: \.offset) { _, row in
+                    HStack {
+                        Text(row.0).foregroundColor(.gray)
+                        Spacer()
+                        Text(row.1)
+                    }
+                }
+                if !m.wallLengths.isEmpty {
+                    Text("Paredes: " + m.wallLengths.map(PlanFormat.meters).joined(separator: ", "))
+                        .font(.caption)
+                        .foregroundColor(.gray)
+                        .padding(.top, 4)
+                }
+            }
+            .font(.body)
+            Text("Gerado pelo HomeScan3D · medidas aproximadas do LiDAR")
+                .font(.caption2)
+                .foregroundColor(.gray)
+        }
+        .foregroundColor(.black)
+        .padding(32)
+        .frame(width: 824)
+        .background(Color.white)
     }
 }

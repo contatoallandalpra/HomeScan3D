@@ -3,8 +3,11 @@ import ARKit
 import RoomPlan
 
 /// Ponte entre o RoomCaptureView (UIKit) e o SwiftUI.
+/// `scanIndex` muda a cada novo cômodo: o mesmo RoomCaptureView (e a mesma
+/// ARSession) é reaproveitado, o que mantém os cômodos alinhados.
 struct RoomCaptureContainer: UIViewRepresentable {
     let arSession: ARSession
+    let scanIndex: Int
     let stopRequested: Bool
     let onFinished: (CapturedRoom) -> Void
 
@@ -16,22 +19,33 @@ struct RoomCaptureContainer: UIViewRepresentable {
         // Reaproveita a mesma ARSession para manter os cômodos alinhados (iOS 17+).
         let view = RoomCaptureView(frame: .zero, arSession: arSession)
         view.delegate = context.coordinator
+        context.coordinator.runningIndex = scanIndex
         view.captureSession.run(configuration: RoomCaptureSession.Configuration())
         return view
     }
 
     func updateUIView(_ uiView: RoomCaptureView, context: Context) {
-        if stopRequested && !context.coordinator.didStop {
-            context.coordinator.didStop = true
+        let coordinator = context.coordinator
+        coordinator.onFinished = onFinished
+        if scanIndex != coordinator.runningIndex {
+            // Próximo cômodo: volta a escanear na mesma sessão.
+            coordinator.runningIndex = scanIndex
+            coordinator.didStop = false
+            uiView.captureSession.run(configuration: RoomCaptureSession.Configuration())
+        } else if stopRequested && !coordinator.didStop {
+            coordinator.didStop = true
             // pauseARSession: false mantém o rastreamento para o próximo cômodo.
             uiView.captureSession.stop(pauseARSession: false)
         }
     }
 
     static func dismantleUIView(_ uiView: RoomCaptureView, coordinator: Coordinator) {
+        // Saindo do scanner: para tudo, inclusive câmera e LiDAR.
         if !coordinator.didStop {
             coordinator.didStop = true
-            uiView.captureSession.stop(pauseARSession: false)
+            uiView.captureSession.stop(pauseARSession: true)
+        } else {
+            uiView.captureSession.arSession.pause()
         }
     }
 
@@ -39,7 +53,8 @@ struct RoomCaptureContainer: UIViewRepresentable {
     @objc(HomeScan3DRoomCaptureCoordinator)
     final class Coordinator: NSObject, RoomCaptureViewDelegate {
         var didStop = false
-        private let onFinished: (CapturedRoom) -> Void
+        var runningIndex = 0
+        var onFinished: (CapturedRoom) -> Void
 
         init(onFinished: @escaping (CapturedRoom) -> Void) {
             self.onFinished = onFinished
