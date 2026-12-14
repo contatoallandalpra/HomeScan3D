@@ -35,6 +35,8 @@ struct RoomCaptureContainer: UIViewRepresentable {
         }
     }
 
+    // Nome Objective-C estável, exigido para classes aninhadas que adotam NSCoding.
+    @objc(HomeScan3DRoomCaptureCoordinator)
     final class Coordinator: NSObject, RoomCaptureViewDelegate {
         var didStop = false
         private let onFinished: (CapturedRoom) -> Void
