@@ -24,6 +24,7 @@ jobs:
 
       - name: Compilar (sem assinatura)
         run: |
+          BUILD_DATE="$(TZ=America/Sao_Paulo date '+%d/%m/%Y %H:%M')"
           xcodebuild \
             -project HomeScan3D.xcodeproj \
             -target HomeScan3D \
@@ -33,6 +34,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            HS_BUILD_DATE="$BUILD_DATE" \
             build
 
       - name: Empacotar .ipa

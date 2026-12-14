@@ -12,6 +12,13 @@ struct HomeView: View {
             content
                 .navigationTitle("HomeScan3D")
                 .toolbar { toolbar }
+                .safeAreaInset(edge: .bottom) {
+                    Text(Self.versionText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                }
         }
         .fullScreenCover(isPresented: $showingScanner, onDismiss: {
             // Desliga a câmera/LiDAR ao sair do scanner. Os próximos cômodos
@@ -91,6 +98,17 @@ struct HomeView: View {
     }
 
     // MARK: - Textos
+
+    /// "Versão 1.0 (build 12) · 14/12/2026 00:50", lido do Info.plist gerado no build.
+    private static let versionText: String = {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let version = info["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info["CFBundleVersion"] as? String ?? "?"
+        let date = (info["HSBuildDate"] as? String) ?? ""
+        var text = "Versão \(version) (build \(build))"
+        if !date.isEmpty { text += " · " + date }
+        return text
+    }()
 
     private func header(for group: SessionGroup) -> String {
         "Sessão de " + group.date.formatted(date: .abbreviated, time: .shortened)
