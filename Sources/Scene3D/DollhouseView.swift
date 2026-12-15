@@ -9,10 +9,13 @@ struct DollhouseView: UIViewRepresentable {
     let showFurniture: Bool
     /// Muda quando o usuário pede para recentralizar a câmera.
     var resetToken = 0
+    /// Muda quando as paredes foram editadas.
+    var version = 0
 
     final class Coordinator {
         var edits: PlanEdits?
         var resetToken = 0
+        var version = 0
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -32,7 +35,7 @@ struct DollhouseView: UIViewRepresentable {
 
     func updateUIView(_ view: SCNView, context: Context) {
         let coordinator = context.coordinator
-        if coordinator.edits != edits || coordinator.resetToken != resetToken {
+        if coordinator.edits != edits || coordinator.resetToken != resetToken || coordinator.version != version {
             load(into: view, coordinator: coordinator)
         }
         view.scene?.rootNode.childNode(withName: DollhouseBuilder.furnitureNodeName, recursively: true)?
@@ -48,6 +51,7 @@ struct DollhouseView: UIViewRepresentable {
             .isHidden = !showFurniture
         coordinator.edits = edits
         coordinator.resetToken = resetToken
+        coordinator.version = version
     }
 }
 

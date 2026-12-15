@@ -9,6 +9,8 @@ struct PlanSegment {
     var b: CGPoint
     var length: Double
     var height: Double
+    /// Altura da base em relação ao mundo (peitoril das janelas).
+    var elevation: Double = 0
 
     var mid: CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
 }
@@ -98,7 +100,9 @@ struct FloorPlan {
         self.init(geometry: ScanGeometry(structure: structure))
     }
 
-    init(geometry g: ScanGeometry) {
+    /// `align`: gira a planta para a parede mais longa ficar na horizontal.
+    /// Plantas desenhadas à mão não giram, para as coordenadas baterem com a edição.
+    init(geometry g: ScanGeometry, align: Bool = true) {
         walls = g.walls.map(Self.segment)
         doors = g.doors.map(Self.segment)
         windows = g.windows.map(Self.segment)
@@ -109,10 +113,15 @@ struct FloorPlan {
         }
 
         // Alinha a parede mais longa com o eixo horizontal.
-        if let longest = walls.max(by: { $0.length < $1.length }) {
-            let angle = atan2(Double(longest.b.y - longest.a.y), Double(longest.b.x - longest.a.x))
-            rotation = -angle
-            rotate(by: rotation)
+        // O ângulo é reduzido a ±45° para a planta nunca ficar de cabeça para baixo.
+        if align, let longest = walls.max(by: { $0.length < $1.length }) {
+            var angle = atan2(Double(longest.b.y - longest.a.y), Double(longest.b.x - longest.a.x))
+            let quarter = Double.pi / 2
+            angle -= (angle / quarter).rounded() * quarter
+            if abs(angle) > 1e-6 {
+                rotation = -angle
+                rotate(by: rotation)
+            }
         }
     }
 
@@ -188,7 +197,8 @@ struct FloorPlan {
             a: project(surface.transform, SIMD3(-half, 0, 0)),
             b: project(surface.transform, SIMD3(half, 0, 0)),
             length: Double(surface.dimensions.x),
-            height: Double(surface.dimensions.y)
+            height: Double(surface.dimensions.y),
+            elevation: Double(surface.transform.columns.3.y - surface.dimensions.y / 2)
         )
     }
 
@@ -241,7 +251,10 @@ struct FloorPlan {
             return CGPoint(x: x * c - y * s, y: x * s + y * c)
         }
         func rs(_ seg: PlanSegment) -> PlanSegment {
-            PlanSegment(a: rp(seg.a), b: rp(seg.b), length: seg.length, height: seg.height)
+            var copy = seg
+            copy.a = rp(seg.a)
+            copy.b = rp(seg.b)
+            return copy
         }
         walls = walls.map(rs)
         doors = doors.map(rs)

@@ -43,7 +43,10 @@ final class ProjectStore: ObservableObject {
 
     func delete(ids: [UUID]) {
         rooms.removeAll { ids.contains($0.id) }
-        for id in ids { meta.edits[id] = nil }
+        for id in ids {
+            meta.edits[id] = nil
+            meta.drawn?[id] = nil
+        }
         save()
         saveMeta()
     }
@@ -67,6 +70,46 @@ final class ProjectStore: ObservableObject {
 
     func setEdits(_ edits: PlanEdits, for id: UUID) {
         meta.edits[id] = edits.isEmpty ? nil : edits
+        saveMeta()
+    }
+
+    // MARK: - Plantas desenhadas
+
+    var manualProjects: [ManualProject] {
+        (meta.manualProjects ?? []).sorted { $0.date > $1.date }
+    }
+
+    func drawnPlan(for id: UUID) -> DrawnPlan? { meta.drawn?[id] }
+
+    func setDrawnPlan(_ plan: DrawnPlan?, for id: UUID) {
+        var all = meta.drawn ?? [:]
+        all[id] = plan
+        meta.drawn = all
+        saveMeta()
+    }
+
+    @discardableResult
+    func createManualProject(name: String, plan: DrawnPlan) -> ManualProject {
+        let project = ManualProject(id: UUID(), name: name, date: Date())
+        meta.manualProjects = (meta.manualProjects ?? []) + [project]
+        var all = meta.drawn ?? [:]
+        all[project.id] = plan
+        meta.drawn = all
+        saveMeta()
+        return project
+    }
+
+    func renameManualProject(_ id: UUID, to name: String) {
+        guard var list = meta.manualProjects, let i = list.firstIndex(where: { $0.id == id }) else { return }
+        list[i].name = name
+        meta.manualProjects = list
+        saveMeta()
+    }
+
+    func deleteManualProject(_ id: UUID) {
+        meta.manualProjects?.removeAll { $0.id == id }
+        meta.drawn?[id] = nil
+        meta.edits[id] = nil
         saveMeta()
     }
 
@@ -117,4 +160,14 @@ final class ProjectStore: ObservableObject {
 struct StoreMeta: Codable {
     var houseNames: [UUID: String] = [:]
     var edits: [UUID: PlanEdits] = [:]
+    /// Plantas desenhadas: criadas do zero (id do projeto) ou scans com paredes editadas.
+    var drawn: [UUID: DrawnPlan]? = nil
+    var manualProjects: [ManualProject]? = nil
+}
+
+/// Planta criada do zero no app.
+struct ManualProject: Codable, Identifiable, Hashable {
+    let id: UUID
+    var name: String
+    let date: Date
 }

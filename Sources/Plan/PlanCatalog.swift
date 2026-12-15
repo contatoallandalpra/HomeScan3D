@@ -21,6 +21,29 @@ enum PlanCatalog {
         "stairs": ("Escada", "Escadas", "stairs"),
     ]
 
+    /// Categorias que podem ser adicionadas à mão, na ordem do menu.
+    static let addable = ["bed", "sofa", "table", "chair", "storage", "television", "refrigerator",
+                          "stove", "sink", "toilet", "bathtub", "washerDryer", "dishwasher", "oven", "stairs"]
+
+    /// Tamanho padrão (largura, profundidade, altura) em metros.
+    static func defaultSize(_ category: String) -> (width: Double, depth: Double, height: Double) {
+        switch category {
+        case "bed": return (1.4, 1.9, 0.5)
+        case "sofa": return (2.0, 0.9, 0.8)
+        case "table": return (1.2, 0.8, 0.75)
+        case "chair": return (0.45, 0.45, 0.9)
+        case "storage": return (1.0, 0.55, 2.0)
+        case "television": return (1.2, 0.12, 0.7)
+        case "refrigerator": return (0.7, 0.7, 1.8)
+        case "stove", "oven", "dishwasher", "washerDryer": return (0.6, 0.6, 0.9)
+        case "sink": return (0.6, 0.45, 0.85)
+        case "toilet": return (0.4, 0.65, 0.75)
+        case "bathtub": return (1.6, 0.75, 0.55)
+        case "stairs": return (0.9, 2.8, 2.6)
+        default: return (0.6, 0.6, 0.8)
+        }
+    }
+
     static func name(_ category: String) -> String {
         entries[category]?.singular ?? category
     }

@@ -16,6 +16,9 @@ Compila no GitHub Actions e instala pelo Windows com o Sideloadly. Não precisa 
   (portas com arco, janelas, móveis), **edição da planta** (mover, girar e remover móveis),
   contagem de paredes/portas/janelas/objetos, objetos detectados, renomear, AR em tamanho real e compartilhar.
 - **Apartamento de exemplo** embutido para ver tudo sem escanear.
+- **Desenhar planta do zero** (em branco ou retângulo com medidas) e **editar paredes** de qualquer planta:
+  arrastar cantos e paredes (com ímã e grade de 5 cm), digitar comprimento e pé-direito, adicionar e
+  arrastar portas, janelas e vãos, apagar e desenhar paredes. Os cômodos e as áreas são recalculados sozinhos.
 
 ## 1. Compilar no GitHub
 
@@ -78,7 +81,8 @@ Sources/
   Views/ResultComponents.swift  estatísticas, objetos detectados, medidas, compartilhar
   Models/ScanGeometry.swift     geometria do scan (RoomPlan ou exemplo)
   Models/SampleApartment.swift  apartamento de exemplo embutido
-  Models/PlanEdits.swift        ajustes manuais da planta
+  Models/PlanEdits.swift        ajustes manuais dos móveis
+  Models/DrawnPlan.swift        planta editável (paredes, portas, janelas, móveis) e detecção de cômodos
   Scene3D/DollhouseBuilder.swift  modelo 3D "casa de bonecas" (SceneKit)
   Scene3D/DollhouseView.swift   visualização 3D interativa
   Plan/FloorPlan.swift          geometria da planta e cálculo das medidas
