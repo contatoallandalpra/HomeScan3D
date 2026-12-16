@@ -95,9 +95,14 @@ final class ProjectStore: ObservableObject {
         var all = meta.drawn ?? [:]
         all[project.id] = plan
         meta.drawn = all
+        var originals = meta.originals ?? [:]
+        originals[project.id] = plan
+        meta.originals = originals
         saveMeta()
         return project
     }
+
+    func originalPlan(for id: UUID) -> DrawnPlan? { meta.originals?[id] }
 
     func renameManualProject(_ id: UUID, to name: String) {
         guard var list = meta.manualProjects, let i = list.firstIndex(where: { $0.id == id }) else { return }
@@ -109,6 +114,7 @@ final class ProjectStore: ObservableObject {
     func deleteManualProject(_ id: UUID) {
         meta.manualProjects?.removeAll { $0.id == id }
         meta.drawn?[id] = nil
+        meta.originals?[id] = nil
         meta.edits[id] = nil
         saveMeta()
     }
@@ -163,6 +169,8 @@ struct StoreMeta: Codable {
     /// Plantas desenhadas: criadas do zero (id do projeto) ou scans com paredes editadas.
     var drawn: [UUID: DrawnPlan]? = nil
     var manualProjects: [ManualProject]? = nil
+    /// Planta como foi criada, para "Restaurar original".
+    var originals: [UUID: DrawnPlan]? = nil
 }
 
 /// Planta criada do zero no app.

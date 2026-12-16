@@ -63,6 +63,17 @@ struct ScanResultView: View {
     @State private var sampleName = "Apartamento exemplo"
     @State private var confirmRestore = false
 
+    /// Estado da planta num momento (para desfazer/refazer).
+    private struct Snapshot: Equatable {
+        var drawn: DrawnPlan?
+        var edits: PlanEdits
+    }
+    @State private var undoStack: [Snapshot] = []
+    @State private var redoStack: [Snapshot] = []
+    @State private var committed: Snapshot?
+    /// Geometria do scan, guardada para voltar ao original sem reprocessar.
+    @State private var scanGeometry: ScanGeometry?
+
     @State private var busy: String?
     @State private var message: String?
     @State private var previewURL: URL?
@@ -93,7 +104,10 @@ struct ScanResultView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .preferredColorScheme(.dark)
-        .task { await load() }
+        .task {
+            await load()
+            if committed == nil { committed = Snapshot(drawn: drawn, edits: edits) }
+        }
         .onChange(of: drawn) { applyDrawn() }
         .sheet(isPresented: $showObjects) {
             DetectedObjectsSheet(counts: PlanCatalog.counts(plan?.objects ?? []))
@@ -117,10 +131,12 @@ struct ScanResultView: View {
         .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) {}
         }
-        .confirmationDialog("Voltar às paredes do scan original?", isPresented: $confirmRestore, titleVisibility: .visible) {
-            Button("Desfazer edição das paredes", role: .destructive) { Task { await restoreOriginal() } }
+        .confirmationDialog("Restaurar a planta original?", isPresented: $confirmRestore, titleVisibility: .visible) {
+            Button("Restaurar original", role: .destructive) { Task { await restoreOriginal() } }
         } message: {
-            Text("As paredes, portas, janelas e móveis voltam a ser os do scan.")
+            Text(isScan
+                 ? "Paredes, portas, janelas e móveis voltam a ser os do scan. Dá para desfazer logo depois."
+                 : "A planta volta a ser como foi criada. Dá para desfazer logo depois.")
         }
     }
 
@@ -233,13 +249,41 @@ struct ScanResultView: View {
 
     /// Escolha entre editar móveis ou paredes.
     private var editToolPicker: some View {
-        HStack(spacing: 0) {
-            toolButton(.furniture, title: "Móveis", icon: "sofa", active: tool == .furniture)
-            toolButton(.walls, title: "Paredes", icon: "square.split.2x2", active: editingWalls)
+        HStack(spacing: 8) {
+            HStack(spacing: 0) {
+                toolButton(.furniture, title: "Móveis", icon: "sofa", active: tool == .furniture)
+                toolButton(.walls, title: "Paredes", icon: "square.split.2x2", active: editingWalls)
+            }
+            .padding(3)
+            .background(Capsule().fill(Color(white: 0.13).opacity(0.94)))
+            Spacer(minLength: 0)
+            historyButton("arrow.uturn.backward", enabled: !undoStack.isEmpty) { Task { await undo() } }
+            historyButton("arrow.uturn.forward", enabled: !redoStack.isEmpty) { Task { await redo() } }
+            Menu {
+                Button(role: .destructive) { confirmRestore = true } label: {
+                    Label("Restaurar original", systemImage: "arrow.counterclockwise")
+                }
+                .disabled(!canRestore)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Color(white: 0.13).opacity(0.94)))
+            }
         }
-        .padding(3)
-        .background(Capsule().fill(Color(white: 0.13).opacity(0.94)))
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func historyButton(_ icon: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(enabled ? Color.white : Color.white.opacity(0.3))
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(Color(white: 0.13).opacity(0.94)))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 
     private func toolButton(_ value: PlanTool, title: String, icon: String, active: Bool) -> some View {
@@ -278,13 +322,6 @@ struct ScanResultView: View {
                     } label: { Label("Remover", systemImage: "trash").foregroundStyle(.red).pillStyle() }
                 } else {
                     hint("Toque num móvel para selecionar e arraste para mover.")
-                }
-                if !edits.isEmpty {
-                    Button {
-                        edits = PlanEdits()
-                        selected = nil
-                        saveEdits()
-                    } label: { Label("Restaurar móveis", systemImage: "arrow.uturn.backward").pillStyle() }
                 }
             }
         }
@@ -334,11 +371,6 @@ struct ScanResultView: View {
                         }
                     case nil:
                         hint("Arraste os cantos ou as paredes. Toque numa parede para medidas, portas e janelas.")
-                    }
-                }
-                if isScan, hasDrawnOverride {
-                    Button { confirmRestore = true } label: {
-                        Label("Scan original", systemImage: "arrow.uturn.backward").pillStyle()
                     }
                 }
             }
@@ -586,6 +618,7 @@ struct ScanResultView: View {
         case .manual:
             break
         }
+        if let scanned { scanGeometry = scanned }
         guard !keepCurrent, let scanned else { return }
         geometry = scanned
         basePlan = FloorPlan(geometry: scanned)
@@ -639,28 +672,98 @@ struct ScanResultView: View {
         saveDrawn()
     }
 
+    /// Há algo para restaurar?
+    private var canRestore: Bool {
+        switch subject {
+        case .manual(let project):
+            return drawn != (store.originalPlan(for: project.id) ?? DrawnPlan()) || !edits.isEmpty
+        default:
+            return drawn != nil || !edits.isEmpty
+        }
+    }
+
+    /// Volta ao scan original (ou à planta como foi criada). Pode ser desfeito.
     @MainActor
     private func restoreOriginal() async {
-        drawn = nil
-        edits = PlanEdits()
-        wallSelection = nil
-        selected = nil
-        tool = .furniture
-        if let key = editsKey {
-            store.setDrawnPlan(nil, for: key)
-            store.setEdits(PlanEdits(), for: key)
+        let original: Snapshot
+        if case .manual(let project) = subject {
+            original = Snapshot(drawn: store.originalPlan(for: project.id) ?? DrawnPlan(), edits: PlanEdits())
+        } else {
+            original = Snapshot(drawn: nil, edits: PlanEdits())
         }
-        await loadScanGeometry(keepCurrent: false)
+        await apply(original)
+        recordHistory()
     }
 
     private func saveEdits() {
-        guard let key = editsKey else { return }
-        store.setEdits(edits, for: key)
+        if let key = editsKey { store.setEdits(edits, for: key) }
+        recordHistory()
     }
 
     private func saveDrawn() {
-        guard let key = editsKey, let drawn else { return }
-        store.setDrawnPlan(drawn, for: key)
+        if let key = editsKey, let drawn { store.setDrawnPlan(drawn, for: key) }
+        recordHistory()
+    }
+
+    // MARK: - Desfazer / refazer
+
+    /// Registra o estado atual como uma alteração (se mudou desde a última).
+    private func recordHistory() {
+        let now = Snapshot(drawn: drawn, edits: edits)
+        guard let previous = committed else {
+            committed = now
+            return
+        }
+        guard previous != now else { return }
+        undoStack.append(previous)
+        if undoStack.count > 60 { undoStack.removeFirst() }
+        redoStack.removeAll()
+        committed = now
+    }
+
+    @MainActor
+    private func undo() async {
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(Snapshot(drawn: drawn, edits: edits))
+        await apply(previous)
+        committed = previous
+    }
+
+    @MainActor
+    private func redo() async {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(Snapshot(drawn: drawn, edits: edits))
+        await apply(next)
+        committed = next
+    }
+
+    /// Aplica um estado salvo: planta, móveis, arquivo em disco e 3D.
+    @MainActor
+    private func apply(_ snapshot: Snapshot) async {
+        selected = nil
+        wallSelection = nil
+        edits = snapshot.edits
+        drawn = snapshot.drawn
+        if let key = editsKey {
+            store.setEdits(snapshot.edits, for: key)
+            store.setDrawnPlan(snapshot.drawn, for: key)
+        }
+        if let d = snapshot.drawn {
+            // Atualiza já (o onChange também chamaria, mas um quadro depois).
+            let g = d.geometry()
+            geometry = g
+            basePlan = FloorPlan(geometry: g, align: false)
+            geometryVersion += 1
+        } else {
+            if editingWalls { tool = .furniture }
+            if let scanGeometry {
+                geometry = scanGeometry
+                basePlan = FloorPlan(geometry: scanGeometry)
+                geometryVersion += 1
+            } else {
+                await loadScanGeometry(keepCurrent: false)
+            }
+        }
     }
 
     private func applyRename() {
