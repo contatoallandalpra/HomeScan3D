@@ -22,6 +22,12 @@ struct ScanGeometry {
     var openings: [ScanElement] = []
     var objects: [ScanElement] = []
     var floors: [ScanElement] = []
+    /// Nichos rebaixados na parede (o RoomPlan não detecta; vêm da edição).
+    /// Eixo local: x = largura, y = altura, +z aponta para fora do cômodo; dimensions.z = profundidade.
+    var niches: [ScanElement] = []
+    /// Vigas e rebaixos de teto (o RoomPlan não detecta; vêm da edição).
+    /// Eixo local: x = comprimento, y = altura que desce do teto, z = largura.
+    var beams: [ScanElement] = []
 }
 
 extension ScanGeometry {

@@ -18,18 +18,25 @@ struct DrawnPlan: Codable, Equatable {
 
     enum InsetKind: String, Codable {
         case door, window, opening
+        /// Nicho: recorte na parede com fundo (prateleira embutida, nicho de banho).
+        case niche
+        /// Viga ou rebaixo de teto: sai da parede e atravessa o cômodo até a parede oposta.
+        case beam
 
         var name: String {
             switch self {
             case .door: return "Porta"
             case .window: return "Janela"
             case .opening: return "Vão"
+            case .niche: return "Nicho"
+            case .beam: return "Viga"
             }
         }
     }
 
-    /// Porta, janela ou vão numa parede. `position` é a distância do início
+    /// Porta, janela, vão, nicho ou viga numa parede. `position` é a distância do início
     /// da parede (ponto a) até o centro do vão.
+    /// Na viga, `width` é a largura da viga e `height` quanto ela desce do teto.
     struct Inset: Codable, Equatable, Identifiable {
         var id = UUID()
         var wallID: UUID
@@ -39,6 +46,9 @@ struct DrawnPlan: Codable, Equatable {
         var height: Double
         /// Altura do peitoril (0 para portas).
         var sill: Double
+        /// Profundidade do nicho, ou do recuo da janela até o vidro (opcional
+        /// para abrir plantas salvas antes deste campo existir).
+        var depth: Double? = nil
     }
 
     /// Móvel visto de cima. `angle` é a direção do eixo da largura, em radianos.
@@ -145,11 +155,16 @@ struct DrawnPlan: Codable, Equatable {
 
     mutating func addInset(_ kind: InsetKind, to wallID: UUID) {
         guard let w = wall(wallID) else { return }
-        let width: Double = kind == .window ? 1.2 : 0.8
+        let size: (width: Double, height: Double, sill: Double, depth: Double?)
+        switch kind {
+        case .window: size = (1.2, 1.2, 0.9, nil)
+        case .niche: size = (0.6, 0.4, 1.0, 0.12)
+        case .beam: size = (0.3, 0.4, 0, nil)
+        case .door, .opening: size = (0.8, 2.1, 0, nil)
+        }
         let inset = Inset(wallID: wallID, kind: kind, position: w.length / 2,
-                          width: min(width, max(w.length - 0.1, 0.3)),
-                          height: kind == .window ? 1.2 : 2.1,
-                          sill: kind == .window ? 0.9 : 0)
+                          width: min(size.width, max(w.length - 0.1, 0.2)),
+                          height: size.height, sill: size.sill, depth: size.depth)
         insets.append(inset)
     }
 
@@ -179,8 +194,26 @@ struct DrawnPlan: Codable, Equatable {
                 transform: Self.frame(from: w.a, to: w.b, center: SIMD3(Float(mid.x), Float(w.height / 2), Float(mid.y))),
                 dimensions: SIMD3(Float(w.length), Float(w.height), 0)))
         }
+        let faces = Self.rooms(walls.map { ($0.a, $0.b) })
         for inset in insets {
             guard let w = wall(inset.wallID), let c = point(of: inset) else { continue }
+            let depth = Float(max(inset.depth ?? 0, 0))
+            if inset.kind == .beam {
+                if let beam = beamElement(inset, wall: w, at: c, faces: faces) { g.beams.append(beam) }
+                continue
+            }
+            if inset.kind == .niche || (inset.kind == .window && depth > 0.005) {
+                // +z local para fora do cômodo: o recuo fica atrás da parede.
+                let inward = interiorNormal(of: w, at: c, faces: faces)
+                let ab = CGPoint(x: -(w.b.y - w.a.y), y: w.b.x - w.a.x)
+                let flip = ab.x * inward.x + ab.y * inward.y > 0
+                let element = ScanElement(
+                    transform: Self.frame(from: flip ? w.b : w.a, to: flip ? w.a : w.b,
+                                          center: SIMD3(Float(c.x), Float(inset.sill + inset.height / 2), Float(c.y))),
+                    dimensions: SIMD3(Float(inset.width), Float(inset.height), inset.kind == .niche ? max(depth, 0.02) : depth))
+                if inset.kind == .niche { g.niches.append(element) } else { g.windows.append(element) }
+                continue
+            }
             let element = ScanElement(
                 transform: Self.frame(from: w.a, to: w.b,
                                       center: SIMD3(Float(c.x), Float(inset.sill + inset.height / 2), Float(c.y))),
@@ -189,6 +222,7 @@ struct DrawnPlan: Codable, Equatable {
             case .door: g.doors.append(element)
             case .window: g.windows.append(element)
             case .opening: g.openings.append(element)
+            case .niche, .beam: break
             }
         }
         for item in items {
@@ -198,11 +232,61 @@ struct DrawnPlan: Codable, Equatable {
                                          dimensions: SIMD3(Float(item.width), Float(item.height), Float(item.depth)),
                                          category: item.category))
         }
-        for face in Self.rooms(walls.map { ($0.a, $0.b) }) {
+        for face in faces {
             g.floors.append(ScanElement(transform: matrix_identity_float4x4, dimensions: .zero,
                                         polygon: face.map { SIMD3(Float($0.x), 0, Float($0.y)) }))
         }
         return g
+    }
+
+    /// Direção (unitária) que aponta da parede para dentro do cômodo, perto do ponto `c`.
+    func interiorNormal(of w: Wall, at c: CGPoint, faces: [[CGPoint]]) -> CGPoint {
+        let len = CGFloat(max(w.length, 0.0001))
+        let n = CGPoint(x: -(w.b.y - w.a.y) / len, y: (w.b.x - w.a.x) / len)
+        for sign: CGFloat in [1, -1] {
+            let p = CGPoint(x: c.x + n.x * sign * 0.15, y: c.y + n.y * sign * 0.15)
+            if faces.contains(where: { Self.contains($0, p) }) { return CGPoint(x: n.x * sign, y: n.y * sign) }
+        }
+        // Sem cômodo fechado: aponta para o meio da planta.
+        let pts = walls.flatMap { [$0.a, $0.b] }
+        let mid = CGPoint(x: pts.reduce(0) { $0 + $1.x } / CGFloat(max(pts.count, 1)),
+                          y: pts.reduce(0) { $0 + $1.y } / CGFloat(max(pts.count, 1)))
+        return (mid.x - c.x) * n.x + (mid.y - c.y) * n.y >= 0 ? n : CGPoint(x: -n.x, y: -n.y)
+    }
+
+    /// Viga: atravessa o cômodo, da parede escolhida até a primeira parede à frente.
+    private func beamElement(_ inset: Inset, wall w: Wall, at c: CGPoint, faces: [[CGPoint]]) -> ScanElement? {
+        let n = interiorNormal(of: w, at: c, faces: faces)
+        var reach: CGFloat = 3
+        var hit = false
+        for other in walls where other.id != w.id {
+            let ex = other.b.x - other.a.x, ey = other.b.y - other.a.y
+            let den = n.x * ey - n.y * ex
+            guard abs(den) > 1e-6 else { continue }
+            let dx = other.a.x - c.x, dy = other.a.y - c.y
+            let t = (dx * ey - dy * ex) / den
+            let u = (dx * n.y - dy * n.x) / den
+            guard t > 0.05, u >= -0.001, u <= 1.001 else { continue }
+            if !hit || t < reach { reach = t; hit = true }
+        }
+        let drop = Float(min(max(inset.height, 0.05), w.height))
+        let end = CGPoint(x: c.x + n.x * reach, y: c.y + n.y * reach)
+        let mid = CGPoint(x: (c.x + end.x) / 2, y: (c.y + end.y) / 2)
+        return ScanElement(
+            transform: Self.frame(from: c, to: end,
+                                  center: SIMD3(Float(mid.x), Float(w.height) - drop / 2, Float(mid.y))),
+            dimensions: SIMD3(Float(reach), drop, Float(max(inset.width, 0.05))))
+    }
+
+    private static func contains(_ polygon: [CGPoint], _ p: CGPoint) -> Bool {
+        var inside = false
+        var j = polygon.count - 1
+        for i in polygon.indices {
+            let a = polygon[i], b = polygon[j]
+            if (a.y > p.y) != (b.y > p.y), p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { inside.toggle() }
+            j = i
+        }
+        return inside
     }
 
     private static func frame(from a: CGPoint, to b: CGPoint, center: SIMD3<Float>) -> simd_float4x4 {

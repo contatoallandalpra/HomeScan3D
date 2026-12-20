@@ -30,6 +30,11 @@ enum DollhouseBuilder {
         let floorY = g.walls.map { $0.transform.columns.3.y - $0.dimensions.y / 2 }.min() ?? 0
         addFloors(g, y: floorY, to: structure)
         for wall in g.walls { structure.addChildNode(wallNode(wall, geometry: g)) }
+        for niche in g.niches { structure.addChildNode(recessNode(niche, glass: false)) }
+        for window in g.windows where window.dimensions.z > 0.005 {
+            structure.addChildNode(recessNode(window, glass: true))
+        }
+        for beam in g.beams { structure.addChildNode(beamNode(beam)) }
 
         let furniture = SCNNode()
         furniture.name = furnitureNodeName
@@ -87,6 +92,7 @@ enum DollhouseBuilder {
         m.transparencyMode = .dualLayer
         return m
     }()
+    private static let beamMaterial = material(UIColor(red: 0.86, green: 0.86, blue: 0.84, alpha: 1))
     private static let furnitureMaterial = material(UIColor(red: 0.80, green: 0.82, blue: 0.96, alpha: 1))
 
     private static func addFloors(_ g: ScanGeometry, y: Float, to parent: SCNNode) {
@@ -151,7 +157,10 @@ enum DollhouseBuilder {
         }
         collect(g.doors, glass: false)
         collect(g.openings, glass: false)
-        collect(g.windows, glass: true)
+        collect(g.niches, glass: false)
+        // Janelas recuadas ganham o vidro no fundo do recuo (recessNode).
+        collect(g.windows.filter { $0.dimensions.z <= 0.005 }, glass: true)
+        collect(g.windows.filter { $0.dimensions.z > 0.005 }, glass: false)
         holes.sort { $0.x0 < $1.x0 }
 
         func piece(_ x0: Float, _ x1: Float, _ y0: Float, _ y1: Float, _ mat: SCNMaterial, depth: Float = th) {
@@ -182,6 +191,39 @@ enum DollhouseBuilder {
         let capNode = SCNNode(geometry: cap)
         capNode.simdPosition = SIMD3(0, h / 2 + 0.015, 0)
         node.addChildNode(capNode)
+        return node
+    }
+
+    /// Nicho ou recuo de janela: fundo e laterais atrás do furo na parede.
+    /// No sistema local, +z aponta para fora do cômodo e a face interna da parede fica em z = -espessura/2.
+    private static func recessNode(_ e: ScanElement, glass: Bool) -> SCNNode {
+        let node = SCNNode()
+        node.simdTransform = e.transform
+        let w = e.dimensions.x, h = e.dimensions.y, d = e.dimensions.z, t: Float = 0.02
+        let front = -wallThickness / 2
+        func panel(_ sx: Float, _ sy: Float, _ sz: Float, at p: SIMD3<Float>, _ mat: SCNMaterial) {
+            let box = SCNBox(width: CGFloat(sx), height: CGFloat(sy), length: CGFloat(sz), chamferRadius: 0)
+            box.materials = [mat]
+            let n = SCNNode(geometry: box)
+            n.simdPosition = p
+            node.addChildNode(n)
+        }
+        let back = front + d
+        panel(w, h, t, at: SIMD3(0, 0, back + t / 2), glass ? glassMaterial : wallMaterial)
+        panel(t, h, d, at: SIMD3(-w / 2 - t / 2, 0, front + d / 2), wallMaterial)
+        panel(t, h, d, at: SIMD3(w / 2 + t / 2, 0, front + d / 2), wallMaterial)
+        panel(w + 2 * t, t, d, at: SIMD3(0, -h / 2 - t / 2, front + d / 2), wallMaterial)
+        panel(w + 2 * t, t, d, at: SIMD3(0, h / 2 + t / 2, front + d / 2), wallMaterial)
+        return node
+    }
+
+    /// Viga ou rebaixo de teto: bloco que desce do teto.
+    private static func beamNode(_ e: ScanElement) -> SCNNode {
+        let box = SCNBox(width: CGFloat(max(e.dimensions.x, 0.02)), height: CGFloat(max(e.dimensions.y, 0.02)),
+                         length: CGFloat(max(e.dimensions.z, 0.02)), chamferRadius: 0)
+        box.materials = [beamMaterial]
+        let node = SCNNode(geometry: box)
+        node.simdTransform = e.transform
         return node
     }
 

@@ -350,6 +350,8 @@ struct ScanResultView: View {
                             Button { addInset(.door, to: id) } label: { Label("Porta", systemImage: "door.left.hand.open").pillStyle() }
                             Button { addInset(.window, to: id) } label: { Label("Janela", systemImage: "window.casement").pillStyle() }
                             Button { addInset(.opening, to: id) } label: { Label("Vão", systemImage: "rectangle.portrait.dashed").pillStyle() }
+                            Button { addInset(.niche, to: id) } label: { Label("Nicho", systemImage: "rectangle.inset.filled").pillStyle() }
+                            Button { addInset(.beam, to: id) } label: { Label("Viga", systemImage: "rectangle.topthird.inset.filled").pillStyle() }
                             Button {
                                 drawn?.removeWall(id)
                                 wallSelection = nil
@@ -370,7 +372,7 @@ struct ScanResultView: View {
                             } label: { Label("Apagar", systemImage: "trash").foregroundStyle(.red).pillStyle() }
                         }
                     case nil:
-                        hint("Arraste os cantos ou as paredes. Toque numa parede para medidas, portas e janelas.")
+                        hint("Arraste os cantos ou as paredes. Toque numa parede para medidas, portas, janelas, nichos e vigas.")
                     }
                 }
             }
@@ -500,11 +502,12 @@ struct ScanResultView: View {
             }
         case .inset(let inset, let wallLength):
             InsetMeasureSheet(kind: inset.kind, width: inset.width, height: inset.height, sill: inset.sill,
-                              maxWidth: wallLength) { width, height, sill in
+                              depth: inset.depth ?? 0, maxWidth: wallLength) { width, height, sill, depth in
                 guard var d = drawn, let i = d.insets.firstIndex(where: { $0.id == inset.id }) else { return }
                 d.insets[i].width = width
                 d.insets[i].height = height
                 d.insets[i].sill = sill
+                d.insets[i].depth = depth > 0 ? depth : nil
                 d.clampInsets()
                 drawn = d
                 saveDrawn()
@@ -890,32 +893,47 @@ struct WallMeasureSheet: View {
     }
 }
 
-/// Largura, altura e peitoril de uma porta/janela.
+/// Medidas de uma porta, janela, vão, nicho ou viga.
 struct InsetMeasureSheet: View {
     let kind: DrawnPlan.InsetKind
     @State var width: Double
     @State var height: Double
     @State var sill: Double
+    @State var depth: Double
     let maxWidth: Double
-    let onSave: (Double, Double, Double) -> Void
+    let onSave: (Double, Double, Double, Double) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    init(kind: DrawnPlan.InsetKind, width: Double, height: Double, sill: Double, maxWidth: Double,
-         onSave: @escaping (Double, Double, Double) -> Void) {
+    init(kind: DrawnPlan.InsetKind, width: Double, height: Double, sill: Double, depth: Double, maxWidth: Double,
+         onSave: @escaping (Double, Double, Double, Double) -> Void) {
         self.kind = kind
         _width = State(initialValue: (width * 100).rounded() / 100)
         _height = State(initialValue: (height * 100).rounded() / 100)
         _sill = State(initialValue: (sill * 100).rounded() / 100)
+        _depth = State(initialValue: (depth * 100).rounded() / 100)
         self.maxWidth = maxWidth
         self.onSave = onSave
     }
 
+    private var hasSill: Bool { kind == .window || kind == .niche }
+    private var hasDepth: Bool { kind == .window || kind == .niche }
+
     var body: some View {
         NavigationStack {
             Form {
-                MeterField(title: "Largura", value: $width)
-                MeterField(title: "Altura", value: $height)
-                if kind == .window { MeterField(title: "Peitoril (altura do chão)", value: $sill) }
+                Section {
+                    MeterField(title: kind == .beam ? "Largura da viga" : "Largura", value: $width)
+                    MeterField(title: kind == .beam ? "Quanto desce do teto" : "Altura", value: $height)
+                    if hasSill { MeterField(title: kind == .niche ? "Altura do chão" : "Peitoril (altura do chão)", value: $sill) }
+                    if hasDepth { MeterField(title: kind == .niche ? "Profundidade" : "Recuo até o vidro", value: $depth) }
+                } footer: {
+                    switch kind {
+                    case .beam: Text("A viga sai desta parede e atravessa o cômodo até a parede da frente. Arraste na planta para mudar a posição.")
+                    case .niche: Text("O nicho é um recorte na parede com fundo, como a prateleira embutida do banheiro.")
+                    case .window: Text("Use o recuo quando a janela fica dentro de um vão fundo, com parapeito.")
+                    default: EmptyView()
+                    }
+                }
             }
             .navigationTitle(kind.name)
             .navigationBarTitleDisplayMode(.inline)
@@ -923,7 +941,10 @@ struct InsetMeasureSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Salvar") {
-                        onSave(min(max(width, 0.2), maxWidth), max(height, 0.2), kind == .window ? max(sill, 0) : 0)
+                        onSave(min(max(width, kind == .beam ? 0.05 : 0.2), maxWidth),
+                               max(height, kind == .beam ? 0.05 : 0.2),
+                               hasSill ? max(sill, 0) : 0,
+                               hasDepth ? min(max(depth, 0), 2) : 0)
                         dismiss()
                     }
                 }

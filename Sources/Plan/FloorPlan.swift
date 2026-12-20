@@ -88,6 +88,10 @@ struct FloorPlan {
     private(set) var openings: [PlanSegment] = []
     private(set) var objects: [PlanBox] = []
     private(set) var areas: [PlanArea] = []
+    /// Contorno do recuo de cada nicho, visto de cima.
+    private(set) var niches: [PlanBox] = []
+    /// Projeção de cada viga no chão (desenhada tracejada, como nas plantas).
+    private(set) var beams: [PlanBox] = []
 
     /// Ângulo (radianos) aplicado ao mundo para chegar na planta.
     private(set) var rotation: Double = 0
@@ -108,6 +112,8 @@ struct FloorPlan {
         windows = g.windows.map(Self.segment)
         openings = g.openings.map(Self.segment)
         objects = g.objects.enumerated().map { Self.box($0.element, id: $0.offset) }
+        niches = g.niches.map(Self.recess)
+        beams = g.beams.map { Self.box($0, id: -1) }
         areas = Self.floorPolygons(g).map {
             PlanArea(polygon: $0, area: abs(Self.shoelace($0)), perimeter: Self.perimeter($0), centroid: Self.centroid($0))
         }
@@ -214,6 +220,14 @@ struct FloorPlan {
         )
     }
 
+    /// Recuo atrás da parede: da face interna (z = -5 cm) até a profundidade do nicho.
+    private static func recess(_ e: ScanElement) -> PlanBox {
+        let w = e.dimensions.x / 2, front: Float = -0.05, back = front + e.dimensions.z
+        let corners = [SIMD3<Float>(-w, 0, front), SIMD3(w, 0, front), SIMD3(w, 0, back), SIMD3(-w, 0, back)]
+        return PlanBox(id: -1, corners: corners.map { project(e.transform, $0) },
+                       category: "niche", height: Double(e.dimensions.y))
+    }
+
     private static func polygon(of floor: ScanElement, near wallBounds: CGRect) -> [CGPoint]? {
         var local = floor.polygon
         if local.count < 3 {
@@ -261,6 +275,8 @@ struct FloorPlan {
         windows = windows.map(rs)
         openings = openings.map(rs)
         objects = objects.map { var b = $0; b.corners = $0.corners.map(rp); return b }
+        niches = niches.map { var b = $0; b.corners = $0.corners.map(rp); return b }
+        beams = beams.map { var b = $0; b.corners = $0.corners.map(rp); return b }
         areas = areas.map {
             PlanArea(polygon: $0.polygon.map(rp), area: $0.area, perimeter: $0.perimeter, centroid: rp($0.centroid))
         }

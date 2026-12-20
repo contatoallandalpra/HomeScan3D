@@ -132,6 +132,22 @@ struct FloorPlanRenderer {
         for s in plan.walls { walls.addPath(line(s)) }
         context.stroke(walls, with: .color(style.wall), style: StrokeStyle(lineWidth: wallWidth, lineCap: .square))
 
+        // Nichos: recuo aberto atrás da parede (o preenchimento apaga o trecho da parede)
+        for niche in plan.niches {
+            let shape = polygon(niche.corners)
+            context.fill(shape, with: .color(style.floor))
+            var sides = Path()
+            let c = niche.corners.map(t.toView)
+            sides.move(to: c[0]); sides.addLine(to: c[3]); sides.addLine(to: c[2]); sides.addLine(to: c[1])
+            context.stroke(sides, with: .color(style.wall), lineWidth: 1.4)
+        }
+
+        // Vigas: projeção tracejada no chão
+        for beam in plan.beams {
+            context.stroke(polygon(beam.corners), with: .color(style.symbol),
+                           style: StrokeStyle(lineWidth: 1.2, dash: [7, 4]))
+        }
+
         // Vão na parede
         func gap(_ s: PlanSegment) {
             context.stroke(line(s), with: .color(style.background),
