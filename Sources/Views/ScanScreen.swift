@@ -31,6 +31,14 @@ struct ScanScreen: View {
             )
             .ignoresSafeArea()
 
+            // Malha do LiDAR ao vivo + véu azul no que falta escanear.
+            LiveMeshOverlay(
+                arSession: session.arSession,
+                active: capturedRoom == nil && !stopRequested && !justSaved
+            )
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+
             controls
         }
         .alert("Nome do cômodo", isPresented: $askName) {
