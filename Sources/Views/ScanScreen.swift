@@ -21,6 +21,7 @@ struct ScanScreen: View {
     @State private var plan: FloorPlan?
     @State private var hint: String?
     @State private var meshWarning: String?
+    @State private var coaching = true
     @State private var failure = ""
     @State private var askName = false
     @State private var confirmExit = false
@@ -38,6 +39,7 @@ struct ScanScreen: View {
                     stopRequested: phase != .scanning,
                     onHint: { if hint != $0 { hint = $0 } },
                     onMeshWarning: { meshWarning = $0 },
+                    onReady: { withAnimation { coaching = false } },
                     onFinished: receive
                 )
                 .ignoresSafeArea()
@@ -45,6 +47,9 @@ struct ScanScreen: View {
                 if phase == .review, let capturedRoom, let plan {
                     review(room: capturedRoom, plan: plan)
                 } else {
+                    if phase == .scanning && coaching {
+                        ScanCoachingView().transition(.opacity)
+                    }
                     VStack(spacing: 0) {
                         Spacer()
                         switch phase {
@@ -112,7 +117,7 @@ struct ScanScreen: View {
                     .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 16))
                     .allowsHitTesting(false)
             }
-            if let hint {
+            if let hint, !coaching {
                 Text(hint).font(.subheadline.weight(.medium))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16).padding(.vertical, 10)
@@ -231,6 +236,7 @@ struct ScanScreen: View {
         capturedRoom = nil
         plan = nil
         hint = nil
+        coaching = true
         previewPlan = false
         scanIndex += 1
         phase = .scanning
@@ -246,5 +252,31 @@ struct ScanScreen: View {
         capturedRoom = nil
         plan = nil
         phase = .saved
+    }
+}
+
+/// Orientação do começo do scan: o iPhone sobe e desce na tela.
+private struct ScanCoachingView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var up = false
+
+    var body: some View {
+        VStack(spacing: 44) {
+            Image(systemName: "iphone")
+                .font(.system(size: 76, weight: .light))
+                .offset(y: reduceMotion ? 0 : (up ? -26 : 26))
+                .accessibilityHidden(true)
+            Text("Aponte para uma parede e mova o iPhone devagar para cima e para baixo")
+                .font(.headline)
+                .multilineTextAlignment(.center)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 28).padding(.vertical, 48)
+        .frame(maxWidth: 300)
+        .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 28))
+        .allowsHitTesting(false)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { up = true }
+        }
     }
 }

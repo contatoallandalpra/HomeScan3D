@@ -3,6 +3,11 @@
 App pessoal para escanear a casa em 3D com o LiDAR do iPhone (RoomPlan, iOS 17+).
 Compila no GitHub Actions e instala pelo Windows com o Sideloadly. Não precisa de Mac.
 
+## Novidades da versão 1.3
+
+- As linhas brancas aparecem mais rápido: a malha é montada em segundo plano, as áreas novas têm prioridade e a câmera roda a 60 quadros por segundo.
+- No começo de cada cômodo, o app orienta a mover o iPhone para cima e para baixo até o LiDAR começar a ler.
+
 ## Novidades da versão 1.2
 
 - Durante o scan, linhas brancas finas mostram o que o LiDAR já leu, inclusive nas paredes. Linhas grossas marcam paredes, portas, janelas e móveis reconhecidos pelo RoomPlan.
