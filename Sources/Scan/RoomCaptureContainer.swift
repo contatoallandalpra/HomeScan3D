@@ -2,13 +2,14 @@ import SwiftUI
 import ARKit
 import RoomPlan
 
-/// A câmera e o RoomPlan compartilham uma sessão. O desenho fica a cargo
-/// do ARSCNView para que o RoomPlan não trace retângulos sobre a imagem.
+/// A câmera e o RoomPlan compartilham uma sessão. O ARSCNView mostra a câmera
+/// e o CoverageRenderer desenha por cima a malha, os contornos e o véu azul.
 struct RoomCaptureContainer: UIViewRepresentable {
     let arSession: ARSession
     let scanIndex: Int
     let stopRequested: Bool
     let onHint: (String?) -> Void
+    let onMeshWarning: (String?) -> Void
     let onFinished: (Result<CapturedRoom, Error>) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -48,6 +49,12 @@ struct RoomCaptureContainer: UIViewRepresentable {
         private var finishing = false
         private var buildTask: Task<Void, Never>?
         private var onHint: ((String?) -> Void)?
+        private var onMeshWarning: ((String?) -> Void)?
+        private var meshTimer: Timer?
+        private var meshAttempts = 0
+        private var meshWaitStart = Date()
+        private var meshWarning: String?
+        private var needsMeshReset = false
         private var onFinished: ((Result<CapturedRoom, Error>) -> Void)?
 
         func start(_ input: RoomCaptureContainer) {
@@ -57,33 +64,103 @@ struct RoomCaptureContainer: UIViewRepresentable {
             onFinished = input.onFinished
             onHint = input.onHint
             finishing = false
-            // Reinicia a cobertura de cada cômodo sem zerar o referencial
-            // do mundo. O StructureBuilder depende desse alinhamento.
-            let config = (session.configuration?.copy() as? ARWorldTrackingConfiguration)
-                ?? ARWorldTrackingConfiguration()
-            if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
-                config.sceneReconstruction = .mesh
-            }
-            session.run(config, options: first ? [] : [.resetSceneReconstruction])
+            onMeshWarning = input.onMeshWarning
+            // Cada cômodo recomeça sem a malha anterior, mas com o mesmo
+            // referencial do mundo. O StructureBuilder depende dele.
+            needsMeshReset = !first
+            coverage.clearRoom()
+            coverage.setVeilAllowed(true)
             let next = RoomCaptureSession(arSession: session)
             capture = next
             next.delegate = self
             coverage.setActive(true)
             next.run(configuration: RoomCaptureSession.Configuration())
+            watchMesh()
+        }
+
+        // MARK: Malha do LiDAR
+
+        /// Ao iniciar, o RoomPlan troca a configuração da ARSession e a malha
+        /// se perde. Por isso ela é ligada depois do início, e conferida a
+        /// cada segundo enquanto o cômodo é escaneado.
+        private func watchMesh() {
+            meshTimer?.invalidate()
+            meshAttempts = 0
+            meshWaitStart = Date()
+            setMeshWarning(nil)
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.checkMesh() }
+            RunLoop.main.add(timer, forMode: .common)
+            meshTimer = timer
+        }
+
+        private func checkMesh() {
+            guard !finishing, capture != nil else { return }
+            enableMeshIfNeeded()
+            if coverage.hasSurfaces {
+                coverage.setVeilAllowed(true)
+                setMeshWarning(nil)
+            } else if Date().timeIntervalSince(meshWaitStart) > 8 {
+                coverage.setVeilAllowed(false)
+                setMeshWarning(meshIsOn
+                    ? "O LiDAR está ligado, mas ainda não leu nenhuma superfície. Aponte para uma parede a 1 ou 2 metros."
+                    : "A malha do LiDAR não ligou. O scan continua, sem as linhas finas e o azul.")
+            }
+        }
+
+        private var meshIsOn: Bool {
+            (capture?.arSession.configuration as? ARWorldTrackingConfiguration)?
+                .sceneReconstruction.contains(.mesh) ?? false
+        }
+
+        private func enableMeshIfNeeded() {
+            guard !finishing, let session = capture?.arSession,
+                  needsMeshReset || !meshIsOn, meshAttempts < 5,
+                  ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh),
+                  let config = session.configuration?.copy() as? ARWorldTrackingConfiguration
+            else { return }
+            meshAttempts += 1
+            config.sceneReconstruction = .mesh
+            session.run(config, options: needsMeshReset ? [.resetSceneReconstruction] : [])
+            needsMeshReset = false
+        }
+
+        private func setMeshWarning(_ message: String?) {
+            guard meshWarning != message else { return }
+            meshWarning = message
+            // Pode ser chamado durante uma atualização do SwiftUI.
+            DispatchQueue.main.async { [weak self] in self?.onMeshWarning?(message) }
+        }
+
+        func captureSession(_ session: RoomCaptureSession, didStartWith configuration: RoomCaptureSession.Configuration) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.capture === session else { return }
+                self.enableMeshIfNeeded()
+            }
+        }
+
+        func captureSession(_ session: RoomCaptureSession, didUpdate room: CapturedRoom) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.capture === session, !self.finishing else { return }
+                self.coverage.show(room)
+            }
         }
 
         func finish() {
             guard !finishing, let capture else { return }
             finishing = true
+            meshTimer?.invalidate()
+            setMeshWarning(nil)
             coverage.setActive(false)
             capture.stop(pauseARSession: false)
         }
 
         func cancel() {
             buildTask?.cancel()
+            meshTimer?.invalidate()
             coverage.setActive(false)
             onFinished = nil
             onHint = nil
+            onMeshWarning = nil
             capture?.delegate = nil
             if !finishing { capture?.stop(pauseARSession: true) }
             capture = nil
@@ -110,6 +187,8 @@ struct RoomCaptureContainer: UIViewRepresentable {
                 guard let self, self.capture === session else { return }
                 self.coverage.setActive(false)
                 self.finishing = true
+                self.meshTimer?.invalidate()
+                self.setMeshWarning(nil)
                 self.capture?.delegate = nil
                 self.capture = nil
                 if let error {

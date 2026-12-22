@@ -1,82 +1,107 @@
 import ARKit
 import SceneKit
+import RoomPlan
 
-/// O fundo do ARSCNView é a imagem real. Os triângulos escrevem apenas
-/// profundidade, bloqueando o plano azul onde o LiDAR já encontrou superfície.
+/// Liga a malha do ARKit e o cômodo do RoomPlan ao desenho sobre a câmera.
+/// Os nós só são alterados na thread de desenho do SceneKit; o que vem de
+/// outras threads passa pelo `lock`.
 final class CoverageRenderer: NSObject, ARSCNViewDelegate {
-    private let veil: SCNNode = {
-        let plane = SCNPlane(width: 200, height: 200)
-        let material = SCNMaterial()
-        material.lightingModel = .constant
-        material.diffuse.contents = UIColor(red: 0.08, green: 0.39, blue: 1, alpha: 0.38)
-        material.blendMode = .alpha
-        material.readsFromDepthBuffer = true
-        material.writesToDepthBuffer = false
-        material.isDoubleSided = true
-        plane.materials = [material]
-        let node = SCNNode(geometry: plane)
-        node.position = SCNVector3(0, 0, -15)
-        node.renderingOrder = 100
-        node.isHidden = true
-        return node
-    }()
-
-    private let depthOnly: SCNMaterial = {
-        let material = SCNMaterial()
-        material.lightingModel = .constant
-        material.colorBufferWriteMask = []
-        material.readsFromDepthBuffer = true
-        material.writesToDepthBuffer = true
-        material.isDoubleSided = true
-        return material
-    }()
+    private let overlay = ScanOverlayScene()
 
     private let lock = NSLock()
-    private var enabled = false
+    private var active = false
+    private var veilAllowed = true
+    private var pendingEdges: [OverlayEdge]?
     private var surfaces = Set<UUID>()
 
-    func setActive(_ active: Bool) {
-        lock.withLock { enabled = active }
+    // Usados só na thread de desenho.
+    private var meshNodes: [UUID: SCNNode] = [:]
+    private var pendingMeshes: [UUID: (node: SCNNode, anchor: ARMeshAnchor)] = [:]
+    private let meshesPerFrame = 6
+
+    /// O LiDAR já entregou alguma superfície?
+    var hasSurfaces: Bool { lock.withLock { !surfaces.isEmpty } }
+
+    func setActive(_ value: Bool) {
+        lock.withLock { active = value }
     }
 
-    func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-        guard let camera = renderer.pointOfView else { return }
-        if veil.parent !== camera { camera.addChildNode(veil) }
-        let hasCoverage = lock.withLock { enabled && !surfaces.isEmpty }
-        guard hasCoverage, let view = renderer as? ARSCNView,
-              let frame = view.session.currentFrame, case .normal = frame.camera.trackingState else {
-            veil.isHidden = true
-            return
+    /// Sem malha, o véu cobriria a tela para sempre. Nesse caso ele é desligado.
+    func setVeilAllowed(_ value: Bool) {
+        lock.withLock { veilAllowed = value }
+    }
+
+    func clearRoom() {
+        lock.withLock { pendingEdges = [] }
+    }
+
+    func show(_ room: CapturedRoom) {
+        var edges: [OverlayEdge] = []
+        // Parede curva não cabe num retângulo; ela fica só com a malha fina.
+        for surface in room.walls + room.doors + room.windows + room.openings where surface.curve == nil {
+            edges += OverlayEdge.rectangle(transform: surface.transform, dimensions: surface.dimensions)
         }
-        veil.isHidden = false
+        for object in room.objects {
+            edges += OverlayEdge.box(transform: object.transform, dimensions: object.dimensions)
+        }
+        lock.withLock { pendingEdges = edges }
+    }
+
+    // MARK: - Thread de desenho
+
+    func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
+        guard let camera = renderer.pointOfView, let root = renderer.scene?.rootNode else { return }
+        if overlay.veil.parent !== camera { camera.addChildNode(overlay.veil) }
+        if overlay.edgeRoot.parent !== root { root.addChildNode(overlay.edgeRoot) }
+
+        let (active, showVeil, edges) = lock.withLock { () -> (Bool, Bool, [OverlayEdge]?) in
+            defer { pendingEdges = nil }
+            return (self.active, self.active && veilAllowed, pendingEdges)
+        }
+        if let edges { overlay.setEdges(edges) }
+        overlay.veil.isHidden = !showVeil
+        overlay.edgeRoot.isHidden = !active
+
+        for id in Array(pendingMeshes.keys.prefix(meshesPerFrame)) {
+            if let item = pendingMeshes.removeValue(forKey: id) { rebuild(item.node, item.anchor) }
+        }
+        for node in meshNodes.values where node.isHidden == active { node.isHidden = !active }
     }
 
     func renderer(_ renderer: SCNSceneRenderer, didAdd node: SCNNode, for anchor: ARAnchor) {
-        update(node, for: anchor)
+        enqueue(node, anchor)
     }
 
     func renderer(_ renderer: SCNSceneRenderer, didUpdate node: SCNNode, for anchor: ARAnchor) {
-        update(node, for: anchor)
+        enqueue(node, anchor)
     }
 
     func renderer(_ renderer: SCNSceneRenderer, didRemove node: SCNNode, for anchor: ARAnchor) {
         guard anchor is ARMeshAnchor else { return }
+        pendingMeshes[anchor.identifier] = nil
+        meshNodes.removeValue(forKey: anchor.identifier)?.removeFromParentNode()
         _ = lock.withLock { surfaces.remove(anchor.identifier) }
     }
 
-    private func update(_ node: SCNNode, for anchor: ARAnchor) {
+    private func enqueue(_ node: SCNNode, _ anchor: ARAnchor) {
         guard let mesh = anchor as? ARMeshAnchor else { return }
-        let geometry = makeDepthGeometry(mesh.geometry)
-        node.geometry = geometry
+        // Guarda só a versão mais nova de cada pedaço.
+        pendingMeshes[mesh.identifier] = (node, mesh)
+    }
+
+    private func rebuild(_ node: SCNNode, _ anchor: ARMeshAnchor) {
+        let id = anchor.identifier
+        let new = makeNode(anchor.geometry)
+        meshNodes[id]?.removeFromParentNode()
+        meshNodes[id] = new
+        if let new { node.addChildNode(new) }
         lock.withLock {
-            if geometry != nil { surfaces.insert(mesh.identifier) }
-            else { surfaces.remove(mesh.identifier) }
+            if new != nil { surfaces.insert(id) } else { surfaces.remove(id) }
         }
     }
 
-    // Copia os buffers no evento da âncora. Mesma contagem de faces não
-    // garante que os vértices continuem nas mesmas coordenadas.
-    private func makeDepthGeometry(_ mesh: ARMeshGeometry) -> SCNGeometry? {
+    /// Copia os buffers, porque o ARKit pode reaproveitá-los.
+    private func makeNode(_ mesh: ARMeshGeometry) -> SCNNode? {
         let vertices = mesh.vertices
         let faces = mesh.faces
         guard vertices.count > 0, vertices.format == .float3,
@@ -85,17 +110,10 @@ final class CoverageRenderer: NSObject, ARSCNViewDelegate {
         let indexCount = faces.count * 3 * faces.bytesPerIndex
         guard vertices.offset + byteCount <= vertices.buffer.length,
               indexCount <= faces.buffer.length else { return nil }
-
-        let positions = Data(bytes: vertices.buffer.contents().advanced(by: vertices.offset),
-                             count: byteCount)
-        let source = SCNGeometrySource(data: positions, semantic: .vertex, vectorCount: vertices.count,
-                                       usesFloatComponents: true, componentsPerVector: 3,
-                                       bytesPerComponent: 4, dataOffset: 0, dataStride: vertices.stride)
-        let indices = Data(bytes: faces.buffer.contents(), count: indexCount)
-        let element = SCNGeometryElement(data: indices, primitiveType: .triangles,
-                                         primitiveCount: faces.count, bytesPerIndex: faces.bytesPerIndex)
-        let geometry = SCNGeometry(sources: [source], elements: [element])
-        geometry.materials = [depthOnly]
-        return geometry
+        return overlay.makeMeshNode(
+            vertices: Data(bytes: vertices.buffer.contents().advanced(by: vertices.offset), count: byteCount),
+            vertexCount: vertices.count, vertexStride: vertices.stride,
+            indices: Data(bytes: faces.buffer.contents(), count: indexCount),
+            faceCount: faces.count, bytesPerIndex: faces.bytesPerIndex)
     }
 }

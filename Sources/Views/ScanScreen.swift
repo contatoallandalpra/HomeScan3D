@@ -20,6 +20,7 @@ struct ScanScreen: View {
     @State private var capturedRoom: CapturedRoom?
     @State private var plan: FloorPlan?
     @State private var hint: String?
+    @State private var meshWarning: String?
     @State private var failure = ""
     @State private var askName = false
     @State private var confirmExit = false
@@ -36,6 +37,7 @@ struct ScanScreen: View {
                     scanIndex: scanIndex,
                     stopRequested: phase != .scanning,
                     onHint: { if hint != $0 { hint = $0 } },
+                    onMeshWarning: { meshWarning = $0 },
                     onFinished: receive
                 )
                 .ignoresSafeArea()
@@ -103,6 +105,13 @@ struct ScanScreen: View {
 
     private var captureControls: some View {
         VStack(spacing: 12) {
+            if let meshWarning {
+                Label(meshWarning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 16))
+                    .allowsHitTesting(false)
+            }
             if let hint {
                 Text(hint).font(.subheadline.weight(.medium))
                     .multilineTextAlignment(.center)
