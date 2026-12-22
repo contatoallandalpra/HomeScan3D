@@ -3,17 +3,41 @@ import RoomPlan
 
 struct HomeView: View {
     @EnvironmentObject private var store: ProjectStore
-
     @State private var session = ScanSession()
     @State private var showingScanner = false
     @State private var showingNewPlan = false
     @State private var openProject: ManualProject?
+    @State private var search = ""
+    @State private var deletion: Deletion?
+    @State private var showHelp = false
+
+    private struct Deletion: Identifiable {
+        let id: UUID
+        let name: String
+        let manual: Bool
+    }
+
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private func matches(_ text: String) -> Bool {
+        query.isEmpty || text.localizedStandardContains(query)
+    }
 
     var body: some View {
         NavigationStack {
-            content
-                .navigationTitle("HomeScan3D")
-                .toolbar { toolbar }
+            library
+                .navigationTitle("Projetos")
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { showHelp = true } label: {
+                            Label("Dicas de captura", systemImage: "questionmark.circle")
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showingNewPlan = true } label: {
+                            Label("Desenhar planta", systemImage: "pencil.and.ruler")
+                        }.labelStyle(.titleAndIcon)
+                    }
+                }
                 .navigationDestination(item: $openProject) { project in
                     ScanResultView(subject: .manual(project))
                 }
@@ -22,154 +46,154 @@ struct HomeView: View {
                         openProject = store.createManualProject(name: name, plan: plan)
                     }
                 }
-                .safeAreaInset(edge: .bottom) {
-                    Text(Self.versionText)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
+                .sheet(isPresented: $showHelp) { help }
+                .alert("Apagar projeto?", isPresented: Binding(
+                    get: { deletion != nil }, set: { if !$0 { deletion = nil } }
+                ), presenting: deletion) { item in
+                    Button("Cancelar", role: .cancel) {}
+                    Button("Apagar", role: .destructive) {
+                        if item.manual { store.deleteManualProject(item.id) }
+                        else { store.delete(ids: [item.id]) }
+                    }
+                } message: { item in
+                    Text("“\(item.name)” e suas edições serão removidos deste iPhone.")
                 }
         }
         .fullScreenCover(isPresented: $showingScanner, onDismiss: {
-            // Desliga a câmera/LiDAR ao sair do scanner. Os próximos cômodos
-            // entram numa sessão nova, porque o alinhamento foi perdido.
             session.end()
             session = ScanSession()
         }) {
-            ScanScreen(session: session)
-                .environmentObject(store)
+            ScanScreen(session: session).environmentObject(store)
         }
     }
 
-    // MARK: - Conteúdo
-
-    @ViewBuilder
-    private var content: some View {
-        let nothingSaved = store.rooms.isEmpty && store.manualProjects.isEmpty
-        if !RoomCaptureSession.isSupported && nothingSaved {
-            ContentUnavailableView {
-                Label("Aparelho sem LiDAR", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text("O RoomPlan precisa de um iPhone ou iPad Pro com LiDAR.")
-            } actions: {
-                sampleLink
-                Button { showingNewPlan = true } label: {
-                    Label("Desenhar uma planta", systemImage: "pencil.and.ruler")
-                }
-                .buttonStyle(.bordered)
-            }
-        } else if nothingSaved {
-            ContentUnavailableView {
-                Label("Nenhum cômodo ainda", systemImage: "cube.transparent")
-            } description: {
-                Text("Toque na câmera para escanear. Para juntar os cômodos numa casa, escaneie todos em sequência sem sair do scanner, usando \"Próximo cômodo\".")
-            } actions: {
-                sampleLink
-                Button { showingNewPlan = true } label: {
-                    Label("Desenhar uma planta", systemImage: "pencil.and.ruler")
-                }
-                .buttonStyle(.bordered)
-            }
-        } else {
-            roomList
+    private var library: some View {
+        let groups = store.sessionGroups.filter { group in
+            matches(store.houseName(for: group.id) ?? "") || group.rooms.contains { matches($0.name) }
         }
-    }
+        let manual = store.manualProjects.filter { matches($0.name) }
 
-    private var sampleLink: some View {
-        NavigationLink {
-            ScanResultView(subject: .sample)
-        } label: {
-            Label("Ver apartamento de exemplo", systemImage: "building.2")
-        }
-        .buttonStyle(.borderedProminent)
-    }
-
-    private var roomList: some View {
-        List {
-            ForEach(store.sessionGroups) { group in
+        return List {
+            if query.isEmpty {
                 Section {
-                    ForEach(group.rooms) { item in
-                        NavigationLink {
-                            ScanResultView(subject: .room(item))
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.name).font(.body)
-                                Text(store.summary(for: item)).font(.caption).foregroundStyle(.secondary)
+                    if RoomCaptureSession.isSupported {
+                        Button { showingScanner = true } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "viewfinder")
+                                    .font(.system(size: 34, weight: .light))
+                                    .overlay { Image(systemName: "cube").font(.subheadline) }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Escanear cômodo").font(.headline)
+                                    Text("Captura 3D com LiDAR").font(.subheadline).opacity(0.86)
+                                }
+                                Spacer()
+                                Image(systemName: "arrow.up.right").font(.headline)
                             }
-                        }
-                        .contextMenu {
-                            Button(role: .destructive) { store.delete(ids: [item.id]) } label: { Label("Apagar", systemImage: "trash") }
-                        }
+                            .foregroundStyle(.white)
+                            .padding(20)
+                            .background(LinearGradient(colors: [.hsAction, Color(red: 0.07, green: 0.23, blue: 0.56)],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                                        in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        }.buttonStyle(.plain)
+                    } else {
+                        Label("Este aparelho não tem suporte ao scanner LiDAR. Você ainda pode desenhar plantas.", systemImage: "info.circle")
+                            .font(.subheadline).foregroundStyle(.secondary)
                     }
-                    .onDelete { offsets in
-                        store.delete(ids: offsets.map { group.rooms[$0].id })
-                    }
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+            }
 
+            ForEach(groups) { group in
+                let house = store.houseName(for: group.id)
+                let all = query.isEmpty || matches(house ?? "")
+                Section {
                     if group.rooms.count >= 2 {
                         NavigationLink {
                             ScanResultView(subject: .house(group))
                         } label: {
-                            Label(store.houseName(for: group.id) ?? "Montar casa com \(group.rooms.count) cômodos",
-                                  systemImage: "house.fill")
+                            Label(house ?? "Montar casa", systemImage: "house.fill")
+                                .font(.headline).foregroundStyle(Color.hsAccent)
+                            Spacer()
+                            Text("\(group.rooms.count) cômodos").font(.caption).foregroundStyle(.secondary)
                         }
+                        .padding(.vertical, 4)
+                    }
+                    ForEach(group.rooms.filter { all || matches($0.name) }) { item in
+                        NavigationLink {
+                            ScanResultView(subject: .room(item))
+                        } label: {
+                            ProjectRow(name: item.name, id: item.id, room: item.room)
+                        }
+                        .projectActions { deletion = Deletion(id: item.id, name: item.name, manual: false) }
                     }
                 } header: {
-                    Text(header(for: group))
+                    Text(group.date.formatted(date: .abbreviated, time: .shortened))
+                        .textCase(nil).font(.subheadline.weight(.medium))
                 }
+                .listRowBackground(Color.hsSurface)
             }
 
-            if !store.manualProjects.isEmpty {
+            if !manual.isEmpty {
                 Section("Plantas desenhadas") {
-                    ForEach(store.manualProjects) { project in
+                    ForEach(manual) { project in
                         NavigationLink {
                             ScanResultView(subject: .manual(project))
                         } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(project.name).font(.body)
-                                Text(manualSummary(project)).font(.caption).foregroundStyle(.secondary)
-                            }
+                            ProjectRow(name: project.name, id: project.id, room: nil)
                         }
-                        .contextMenu {
-                            Button(role: .destructive) { store.deleteManualProject(project.id) } label: { Label("Apagar", systemImage: "trash") }
-                        }
-                    }
-                    .onDelete { offsets in
-                        let list = store.manualProjects
-                        for i in offsets { store.deleteManualProject(list[i].id) }
+                        .projectActions { deletion = Deletion(id: project.id, name: project.name, manual: true) }
                     }
                 }
+                .listRowBackground(Color.hsSurface)
             }
-
-            Section {
-                NavigationLink {
-                    ScanResultView(subject: .sample)
-                } label: {
-                    Label("Apartamento de exemplo", systemImage: "building.2")
+            if query.isEmpty {
+                Section {
+                    NavigationLink {
+                        ScanResultView(subject: .sample)
+                    } label: {
+                        Label("Apartamento de exemplo", systemImage: "building.2")
+                            .foregroundStyle(.secondary)
+                    }
+                } footer: {
+                    if store.rooms.isEmpty && manual.isEmpty {
+                        Text("Explore o exemplo ou crie o primeiro projeto. Seus cômodos e plantas ficam neste iPhone.")
+                    }
                 }
-            } footer: {
-                Text("Mostra o 3D, a planta e as exportações com um apartamento pronto.")
+                .listRowBackground(Color.hsSurface)
+            } else if groups.isEmpty && manual.isEmpty {
+                ContentUnavailableView.search(text: query).listRowBackground(Color.clear)
             }
         }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Color.hsCanvas.ignoresSafeArea())
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic),
+                    prompt: "Buscar cômodo, casa ou planta")
     }
 
-    @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button { showingNewPlan = true } label: {
-                Label("Desenhar planta", systemImage: "pencil.and.ruler")
+    private var help: some View {
+        NavigationStack {
+            List {
+                Section("Durante a captura") {
+                    Label("Mova o iPhone devagar e enquadre os cantos, as portas e o encontro das paredes com o piso.", systemImage: "viewfinder")
+                    Label("O azul indica onde o LiDAR ainda não reconstruiu uma superfície. Tente outro ângulo em vidros ou reflexos.", systemImage: "square.fill")
+                    Label("Toque em Concluir para conferir a planta e o 3D antes de salvar.", systemImage: "checkmark.circle")
+                }
+                Section("Como juntar cômodos") {
+                    Text("Depois de salvar, atravesse a porta sem sair da câmera. Toque em Próximo cômodo. A opção Montar casa reúne capturas da mesma sessão.")
+                }
+                Section("Visualização") {
+                    Text("Use dois dedos para ampliar e toque duas vezes para recentralizar. Toque no nome do projeto para renomeá-lo.")
+                }
+                Section { Text("HomeScan3D · " + Self.versionText).foregroundStyle(.secondary).font(.footnote) }
             }
+            .navigationTitle("Como usar").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Fechar") { showHelp = false } }
         }
-        ToolbarItem(placement: .primaryAction) {
-            Button { showingScanner = true } label: {
-                Label("Escanear", systemImage: "camera.viewfinder")
-            }
-            .disabled(!RoomCaptureSession.isSupported)
-        }
+        .presentationDetents([.medium, .large])
     }
 
-    // MARK: - Textos
-
-    /// "Versão 1.0 (build 12) · 14/12/2026 00:50", lido do Info.plist gerado no build.
     private static let versionText: String = {
         let info = Bundle.main.infoDictionary ?? [:]
         let version = info["CFBundleShortVersionString"] as? String ?? "?"
@@ -179,14 +203,65 @@ struct HomeView: View {
         if !date.isEmpty { text += " · " + date }
         return text
     }()
+}
 
-    private func manualSummary(_ project: ManualProject) -> String {
-        guard let drawn = store.drawnPlan(for: project.id), !drawn.walls.isEmpty else { return "Planta em branco" }
-        return PlanFormat.summary(FloorPlan(geometry: drawn.geometry(), align: false).measurements)
+private struct ProjectRow: View {
+    @EnvironmentObject private var store: ProjectStore
+    let name: String
+    let id: UUID
+    let room: CapturedRoom?
+    @State private var plan: FloorPlan?
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12).fill(Color.hsCanvas)
+                if let plan, !plan.walls.isEmpty {
+                    Canvas { context, size in
+                        let transform = PlanTransform(bounds: plan.bounds, size: size, padding: 8)
+                        var path = Path()
+                        for wall in plan.walls {
+                            path.move(to: transform.toView(wall.a))
+                            path.addLine(to: transform.toView(wall.b))
+                        }
+                        context.stroke(path, with: .color(.hsAccent),
+                                       style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    }
+                } else {
+                    Image(systemName: "pencil.and.ruler").foregroundStyle(Color.hsAccent)
+                }
+            }
+            .frame(width: 58, height: 58)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(name).font(.body.weight(.medium)).lineLimit(2)
+                if let plan, !plan.walls.isEmpty {
+                    Text(PlanFormat.summary(plan.measurements))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(2)
+                } else if room == nil {
+                    Text("Planta em branco").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        .onAppear {
+            if let drawn = store.drawnPlan(for: id) {
+                plan = FloorPlan(geometry: drawn.geometry(), align: false)
+            } else if let room {
+                plan = FloorPlan(room: room)
+            }
+        }
     }
+}
 
-    private func header(for group: SessionGroup) -> String {
-        "Sessão de " + group.date.formatted(date: .abbreviated, time: .shortened)
+private extension View {
+    func projectActions(delete: @escaping () -> Void) -> some View {
+        self.swipeActions(allowsFullSwipe: false) {
+            Button(role: .destructive, action: delete) { Label("Apagar", systemImage: "trash") }
+        }
+        .contextMenu {
+            Button(role: .destructive, action: delete) { Label("Apagar", systemImage: "trash") }
+        }
     }
 }
 

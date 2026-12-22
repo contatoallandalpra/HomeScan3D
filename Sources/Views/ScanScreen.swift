@@ -1,97 +1,230 @@
 import SwiftUI
+import AVFoundation
 import RoomPlan
 
-/// Tela de captura. Escaneia um cômodo atrás do outro na mesma sessão AR,
-/// sem sair da tela, para que os cômodos possam ser juntados numa casa.
 struct ScanScreen: View {
     let session: ScanSession
 
     @EnvironmentObject private var store: ProjectStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
+    private enum Phase {
+        case scanning, processing, review, saved, failed
+    }
+
+    @State private var phase: Phase = .scanning
+    @State private var permission = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var scanIndex = 0
-    @State private var stopRequested = false
     @State private var capturedRoom: CapturedRoom?
-    @State private var capturedSummary = ""
+    @State private var plan: FloorPlan?
+    @State private var hint: String?
+    @State private var failure = ""
     @State private var askName = false
+    @State private var confirmExit = false
     @State private var roomName = ""
-    @State private var savedNames: [String] = []
-    @State private var justSaved = false
+    @State private var savedName = ""
+    @State private var previewPlan = false
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            RoomCaptureContainer(
-                arSession: session.arSession,
-                scanIndex: scanIndex,
-                stopRequested: stopRequested,
-                onFinished: { room in
-                    capturedRoom = room
-                    capturedSummary = PlanFormat.summary(FloorPlan(room: room).measurements)
+        ZStack {
+            Color.hsCanvas.ignoresSafeArea()
+            if permission == .authorized {
+                RoomCaptureContainer(
+                    arSession: session.arSession,
+                    scanIndex: scanIndex,
+                    stopRequested: phase != .scanning,
+                    onHint: { if hint != $0 { hint = $0 } },
+                    onFinished: receive
+                )
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                if phase == .review, let capturedRoom, let plan {
+                    review(room: capturedRoom, plan: plan)
+                } else {
+                    VStack(spacing: 0) {
+                        Spacer()
+                        switch phase {
+                        case .scanning: captureControls
+                        case .processing:
+                            HStack(spacing: 16) {
+                                ProgressView("Montando o cômodo…").tint(.white)
+                                Button("Sair") { confirmExit = true }
+                            }
+                            .padding(20).background(.black.opacity(0.8), in: Capsule())
+                        case .failed: errorPanel
+                        case .saved: nextPanel
+                        case .review: EmptyView()
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 14)
                 }
-            )
-            .ignoresSafeArea()
-
-            // Malha do LiDAR ao vivo + véu azul no que falta escanear.
-            LiveMeshOverlay(
-                arSession: session.arSession,
-                active: capturedRoom == nil && !stopRequested && !justSaved
-            )
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-
-            controls
+            } else if permission == .notDetermined {
+                ProgressView("Preparando a câmera…")
+            } else {
+                ContentUnavailableView {
+                    Label("Sem acesso à câmera", systemImage: "camera")
+                } description: {
+                    Text("Permita o uso da câmera nos Ajustes para escanear com o LiDAR.")
+                } actions: {
+                    Button("Voltar") { dismiss() }
+                    if permission == .denied {
+                        Button("Abrir Ajustes") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                        }.buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+        }
+        .task {
+            if permission == .notDetermined {
+                _ = await AVCaptureDevice.requestAccess(for: .video)
+                permission = AVCaptureDevice.authorizationStatus(for: .video)
+            }
+        }
+        .onChange(of: scenePhase) { _, state in
+            if state == .active { permission = AVCaptureDevice.authorizationStatus(for: .video) }
         }
         .alert("Nome do cômodo", isPresented: $askName) {
-            TextField("Ex.: Sala, Quarto, Cozinha", text: $roomName)
+            TextField("Ex.: Sala de estar", text: $roomName)
             Button("Salvar") { saveRoom() }
             Button("Cancelar", role: .cancel) {}
         }
+        .confirmationDialog("Descartar a captura atual?", isPresented: $confirmExit, titleVisibility: .visible) {
+            Button("Descartar e sair", role: .destructive) { dismiss() }
+            Button("Continuar", role: .cancel) {}
+        } message: {
+            Text("Os cômodos já salvos serão mantidos. Esta sessão de captura será encerrada.")
+        }
+        .sensoryFeedback(.success, trigger: phase == .saved) { _, saved in saved }
     }
 
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if capturedRoom != nil {
-                Text(capturedSummary)
-                    .font(.subheadline.monospacedDigit())
-            } else if justSaved {
-                Text("\(savedNames.last ?? "Cômodo") salvo. Passe pela porta até o próximo cômodo e toque em Próximo cômodo, ou em Terminar.")
-                    .font(.subheadline)
+    private var captureControls: some View {
+        VStack(spacing: 12) {
+            if let hint {
+                Text(hint).font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.black.opacity(0.72), in: Capsule())
+                    .allowsHitTesting(false)
             }
-
             HStack {
-                if justSaved {
-                    Button("Terminar") { dismiss() }
-                    Spacer()
-                    Button("Próximo cômodo") { nextRoom() }
-                        .buttonStyle(.borderedProminent)
-                } else if capturedRoom != nil {
-                    Button("Refazer") { nextRoom() }
-                    Spacer()
-                    Button("Salvar cômodo") { askName = true }
-                        .buttonStyle(.borderedProminent)
-                } else if stopRequested {
-                    Button("Sair", role: .cancel) { dismiss() }
-                    Spacer()
-                    ProgressView("Processando…")
-                } else {
-                    Button("Sair", role: .cancel) { dismiss() }
-                    Spacer()
-                    Button("Concluir") { stopRequested = true }
-                        .buttonStyle(.borderedProminent)
+                Button { confirmExit = true } label: {
+                    Image(systemName: "xmark")
+                        .font(.headline).frame(width: 50, height: 50)
+                        .background(.black.opacity(0.72), in: Circle())
+                }
+                .accessibilityLabel("Sair do scanner")
+                Spacer()
+                Button { phase = .processing } label: {
+                    Label("Concluir", systemImage: "checkmark")
+                        .font(.headline).padding(.horizontal, 22).frame(minHeight: 50)
+                        .background(Color.hsAction, in: Capsule())
                 }
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
         }
-        .padding()
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .padding()
+    }
+
+    private func review(room: CapturedRoom, plan: FloorPlan) -> some View {
+        VStack(spacing: 16) {
+            HStack {
+                Button { confirmExit = true } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }.accessibilityLabel("Descartar e sair")
+                Text("Revisar").font(.headline)
+                Spacer()
+                Picker("Visualização", selection: $previewPlan) {
+                    Text("3D").tag(false)
+                    Text("Planta").tag(true)
+                }
+                .pickerStyle(.segmented).frame(maxWidth: 164)
+            }
+            .padding(.horizontal, 20)
+            ZStack {
+                if previewPlan {
+                    FloorPlanView(plan: plan, style: .dark, showObjects: true, showMeasures: true)
+                } else {
+                    ModelBackdrop()
+                    DollhouseView(geometry: ScanGeometry(room: room), rotation: plan.rotation,
+                                  edits: PlanEdits(), showFurniture: true)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 24)).padding(.horizontal, 12)
+            VStack(alignment: .leading, spacing: 16) {
+                Text(PlanFormat.summary(plan.measurements)).font(.headline.monospacedDigit())
+                StatsRow(items: [(plan.walls.count, "Paredes"), (plan.doors.count, "Portas"),
+                                 (plan.windows.count, "Janelas"), (plan.objects.count, "Objetos")])
+                HStack {
+                    Button("Refazer", action: nextRoom).frame(minHeight: 44)
+                    Spacer()
+                    Button("Salvar cômodo") { askName = true }
+                        .buttonStyle(.borderedProminent).tint(.hsAction)
+                }
+                .controlSize(.large)
+            }
+            .padding(.horizontal, 22)
+        }
+        .padding(.vertical, 12)
+        .background(Color.hsCanvas.ignoresSafeArea())
+    }
+
+    private var nextPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("\(savedName) salvo", systemImage: "checkmark.circle.fill")
+                .font(.headline).lineLimit(2)
+            Text("Atravesse a porta com a câmera ligada para manter os cômodos alinhados.")
+                .font(.subheadline).foregroundStyle(.secondary)
+            HStack {
+                Button("Terminar") { dismiss() }.tint(.white)
+                Spacer()
+                Button("Próximo cômodo", action: nextRoom)
+                    .buttonStyle(.borderedProminent).tint(.hsAction)
+            }
+            .controlSize(.large)
+        }
+        .padding(20).background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 24))
+    }
+
+    private var errorPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Captura incompleta").font(.headline)
+            Text(failure).font(.subheadline)
+            HStack {
+                Button("Sair") { dismiss() }.tint(.white)
+                Spacer()
+                Button("Tentar novamente", action: nextRoom)
+                    .buttonStyle(.borderedProminent).tint(.hsAction)
+            }
+        }
+        .padding(20).background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 24))
+    }
+
+    private func receive(_ result: Result<CapturedRoom, Error>) {
+        switch result {
+        case .success(let room) where !room.walls.isEmpty:
+            capturedRoom = room
+            plan = FloorPlan(room: room)
+            phase = .review
+        case .success:
+            failure = "Nenhuma parede detectada. Enquadre os cantos do cômodo com boa iluminação."
+            phase = .failed
+        case .failure(let error):
+            failure = error.localizedDescription
+            phase = .failed
+        }
     }
 
     private func nextRoom() {
         capturedRoom = nil
-        capturedSummary = ""
-        justSaved = false
-        stopRequested = false
+        plan = nil
+        hint = nil
+        previewPlan = false
         scanIndex += 1
+        phase = .scanning
     }
 
     private func saveRoom() {
@@ -99,9 +232,10 @@ struct ScanScreen: View {
         let trimmed = roomName.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = trimmed.isEmpty ? "Cômodo \(store.rooms.count + 1)" : trimmed
         store.add(room, name: name, sessionID: session.id)
-        savedNames.append(name)
+        savedName = name
         roomName = ""
         capturedRoom = nil
-        justSaved = true
+        plan = nil
+        phase = .saved
     }
 }

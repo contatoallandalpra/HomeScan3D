@@ -13,9 +13,9 @@ struct PlanStyle {
     var accent: Color
 
     static let dark = PlanStyle(
-        background: Color(red: 0.11, green: 0.11, blue: 0.12),
-        grid: Color.white.opacity(0.06),
-        floor: Color(red: 0.14, green: 0.14, blue: 0.155),
+        background: .hsCanvas,
+        grid: Color.white.opacity(0.033),
+        floor: .hsSurface,
         wall: Color(white: 0.92),
         symbol: Color(white: 0.62),
         symbolFill: Color(white: 0.17),
@@ -287,5 +287,8 @@ struct FloorPlanRenderer {
 
 extension Color {
     /// Azul de destaque do app.
-    static let hsAccent = Color(red: 0.30, green: 0.42, blue: 0.96)
+    static let hsAccent = Color(red: 0.40, green: 0.70, blue: 1.00)
+    static let hsAction = Color(red: 0.10, green: 0.35, blue: 0.83)
+    static let hsCanvas = Color(red: 0.045, green: 0.06, blue: 0.09)
+    static let hsSurface = Color(red: 0.095, green: 0.12, blue: 0.17)
 }

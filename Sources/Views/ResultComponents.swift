@@ -10,7 +10,7 @@ extension View {
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
-            .background(Capsule().fill(prominent ? Color.hsAccent : Color(white: 0.13).opacity(0.94)))
+            .background(Capsule().fill(prominent ? Color.hsAction : Color.hsSurface))
     }
 }
 
@@ -25,7 +25,7 @@ struct CircleIconButton: View {
                 .font(.system(size: size * 0.38, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: size, height: size)
-                .background(Circle().fill(Color(white: 0.13).opacity(0.94)))
+                .background(Circle().fill(Color.hsSurface))
         }
         .buttonStyle(.plain)
     }
@@ -76,7 +76,7 @@ struct DisclosureCard: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 15)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(white: 0.11)))
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.hsSurface))
         }
         .buttonStyle(.plain)
     }
@@ -134,7 +134,7 @@ struct MeasurementsSheet: View {
                         LabeledContent(row.0) { Text(row.1).monospacedDigit() }
                     }
                 } footer: {
-                    Text("Medidas aproximadas do LiDAR (margem de alguns centímetros).")
+                    Text("As medidas refletem a planta atual. Confira no local antes de comprar materiais ou móveis.")
                 }
                 if !measurements.wallLengths.isEmpty {
                     Section("Comprimento de cada parede") {

@@ -55,22 +55,10 @@ struct DollhouseView: UIViewRepresentable {
     }
 }
 
-/// Fundo do 3D: azul profundo no centro, grade sutil.
-struct GridBackdrop: View {
+/// Fundo contínuo para o modelo, sem linhas competindo com as paredes.
+struct ModelBackdrop: View {
     var body: some View {
-        ZStack {
-            Color.black
-            RadialGradient(colors: [Color(red: 0.04, green: 0.08, blue: 0.26), .black],
-                           center: .center, startRadius: 10, endRadius: 420)
-            Canvas { context, size in
-                var path = Path()
-                let step: CGFloat = 30
-                var x: CGFloat = 0
-                while x <= size.width { path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: size.height)); x += step }
-                var y: CGFloat = 0
-                while y <= size.height { path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: size.width, y: y)); y += step }
-                context.stroke(path, with: .color(Color(red: 0.3, green: 0.4, blue: 0.9).opacity(0.08)), lineWidth: 0.6)
-            }
-        }
+        RadialGradient(colors: [Color(red: 0.105, green: 0.17, blue: 0.27), .hsCanvas],
+                       center: .center, startRadius: 12, endRadius: 400)
     }
 }

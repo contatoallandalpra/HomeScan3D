@@ -3,7 +3,14 @@
 App pessoal para escanear a casa em 3D com o LiDAR do iPhone (RoomPlan, iOS 17+).
 Compila no GitHub Actions e instala pelo Windows com o Sideloadly. Não precisa de Mac.
 
-## O que o app faz (v1)
+## Novidades da versão 1.1
+
+- O scanner mantém a câmera limpa. O azul aparece apenas nos pontos da imagem sem uma superfície reconstruída à frente. A geometria do LiDAR só escreve profundidade. O app usa a própria câmera AR com RoomCaptureSession, sem contornos ou miniatura do RoomCaptureView.
+- O indicador é uma aproximação da cobertura visível. Vidros, espelhos, oclusões e superfícies fora de alcance podem deixar lacunas. Uma região sem azul também pode ter uma superfície atrás do objeto. A cor não atesta a qualidade final da planta.
+- Ao concluir, confira o cômodo em 3D ou na planta antes de salvar. Refazer e Próximo cômodo zeram a malha de cobertura e mantêm as coordenadas da sessão.
+- A biblioteca tem busca, miniaturas baseadas nas paredes e confirmação de exclusão. As medidas e os objetos ficam em Detalhes. Toque no ícone de mira para recentralizar o modelo ou use a tela cheia.
+
+## O que o app faz
 
 - Escaneia um cômodo por vez e salva (Documents/rooms.json).
 - Junta os cômodos da mesma sessão numa casa só (StructureBuilder).
@@ -33,8 +40,12 @@ Compila no GitHub Actions e instala pelo Windows com o Sideloadly. Não precisa 
 3. Na aba **Actions**, o workflow "Build IPA" roda sozinho a cada push (leva uns 5 a 10 minutos).
 4. Quando terminar, abra o build e baixe o artefato **HomeScan3D-ipa**. Ele vem em zip; extraia o `HomeScan3D.ipa`.
 
-Se o build falhar, abra o passo com erro, copie o log e me mande.
-Este código não pôde ser compilado antes da entrega, porque o SDK do iOS só roda em macOS.
+### Teste manual no iPhone com LiDAR
+
+1. Confira a câmera em boa iluminação e mova o telefone em direção a uma parede nova. Ao surgir a primeira malha, a parede reconstruída deve recuperar a cor natural e as lacunas devem ficar azuis. Verifique portas, quinas e piso sem linhas brancas.
+2. Teste Concluir com poucos dados, aviso de erro, nova tentativa e cancelamento de saída. Confira a revisão 3D e a planta. Refaça a captura e verifique se a cobertura anterior foi limpa.
+3. Salve, atravesse uma porta, escaneie outro cômodo e use Montar casa. Confira o alinhamento da passagem. Encerre e verifique que a câmera foi desligada.
+4. Reabra projetos antigos, pesquise por nome, edite uma parede e verifique a miniatura ao voltar. Teste tela cheia, Detalhes, exportação e o cancelamento da exclusão.
 
 ## 2. Instalar no iPhone (Windows)
 

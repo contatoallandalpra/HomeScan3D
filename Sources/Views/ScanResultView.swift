@@ -53,6 +53,7 @@ struct ScanResultView: View {
     @State private var selected: Int?
     @State private var wallSelection: WallSelection?
     @State private var fullscreen = false
+    @State private var detailsExpanded = false
     @State private var cameraReset = 0
 
     @State private var showObjects = false
@@ -85,7 +86,7 @@ struct ScanResultView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            Color.hsCanvas.ignoresSafeArea()
             VStack(spacing: 0) {
                 header
                 viewer
@@ -144,7 +145,7 @@ struct ScanResultView: View {
 
     private var header: some View {
         HStack {
-            CircleIconButton(systemName: "chevron.left") { dismiss() }
+            CircleIconButton(systemName: "chevron.left") { dismiss() }.accessibilityLabel("Voltar")
             Spacer()
             Button {
                 draftName = title
@@ -164,7 +165,7 @@ struct ScanResultView: View {
             CircleIconButton(systemName: fullscreen ? "arrow.down.right.and.arrow.up.left"
                                                     : "arrow.up.left.and.arrow.down.right") {
                 withAnimation(.snappy) { fullscreen.toggle() }
-            }
+            }.accessibilityLabel(fullscreen ? "Sair da tela cheia" : "Tela cheia")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -179,7 +180,7 @@ struct ScanResultView: View {
                 switch mode {
                 case .model3D:
                     ZStack {
-                        GridBackdrop()
+                        ModelBackdrop()
                         DollhouseView(geometry: geometry, rotation: basePlan.rotation, edits: edits,
                                       showFurniture: showFurniture, resetToken: cameraReset,
                                       version: geometryVersion)
@@ -191,7 +192,7 @@ struct ScanResultView: View {
                                         showFurniture: showFurniture, showMeasures: showMeasures,
                                         onCommit: saveEdits, onDrawnCommit: saveDrawn)
                 }
-                overlayControls
+                if !fullscreen || editing { overlayControls }
             } else if busy == nil {
                 ContentUnavailableView("Sem modelo", systemImage: "cube.transparent",
                                        description: Text("Não foi possível montar o modelo deste scan."))
@@ -223,14 +224,12 @@ struct ScanResultView: View {
                 }
                 Spacer()
                 if mode == .model3D {
-                    Text("Arraste para girar · pinça para zoom")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.85))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(Capsule().fill(Color(white: 0.13).opacity(0.94)))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                    Button { cameraReset += 1 } label: {
+                        Image(systemName: "scope")
+                            .frame(width: 44, height: 44)
+                            .background(Color.hsSurface, in: Circle())
+                    }
+                    .accessibilityLabel("Recentralizar modelo")
                 } else {
                     Button {
                         withAnimation(.snappy) { setTool(editing ? .view : .furniture) }
@@ -293,7 +292,7 @@ struct ScanResultView: View {
                 .foregroundStyle(active ? Color.white : Color.secondary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(Capsule().fill(active ? Color.hsAccent : Color.clear))
+                .background(Capsule().fill(active ? Color.hsAction : Color.clear))
         }
         .buttonStyle(.plain)
     }
@@ -394,67 +393,70 @@ struct ScanResultView: View {
     // MARK: - Painel inferior
 
     private var panel: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Capsule()
-                .fill(Color(white: 0.3))
-                .frame(width: 40, height: 5)
-                .frame(maxWidth: .infinity)
-
-            HStack {
-                Text(title)
-                    .font(.title2.bold())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Spacer()
-                modePicker
-            }
-
-            if let plan {
-                StatsRow(items: [
-                    (plan.walls.count, "Paredes"),
-                    (plan.doors.count, "Portas"),
-                    (plan.windows.count, "Janelas"),
-                    (plan.objects.count, "Objetos"),
-                ])
-
-                DisclosureCard(title: "Objetos detectados", detail: objectsSummary(plan)) { showObjects = true }
-                DisclosureCard(title: "Medidas", detail: PlanFormat.summary(plan.measurements)) { showMeasurements = true }
-            }
-
+        VStack(spacing: 12) {
             HStack(spacing: 12) {
+                modePicker
+                Spacer(minLength: 0)
                 Button { Task { await openAR() } } label: {
-                    Label("Ver em AR · tamanho real", systemImage: "arkit")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 56)
-                        .background(Capsule().fill(Color.hsAccent))
+                    Image(systemName: "arkit").frame(width: 44, height: 44)
+                        .background(Color.hsSurface, in: Circle())
                 }
-                .buttonStyle(.plain)
-
+                .accessibilityLabel("Ver em realidade aumentada")
+                .disabled(plan == nil || busy != nil)
                 Menu {
-                    Button { Task { await export(.usdz) } } label: { Label("Modelo 3D (USDZ)", systemImage: "cube") }
-                    Button { Task { await export(.obj) } } label: { Label("Modelo 3D (OBJ)", systemImage: "cube.transparent") }
-                    Button { Task { await export(.pdf) } } label: { Label("Planta em PDF", systemImage: "doc.richtext") }
-                    Button { Task { await export(.png) } } label: { Label("Planta em imagem (PNG)", systemImage: "photo") }
+                    Section("Planta") {
+                        Button { Task { await export(.pdf) } } label: { Label("PDF", systemImage: "doc.richtext") }
+                        Button { Task { await export(.png) } } label: { Label("Imagem PNG", systemImage: "photo") }
+                    }
+                    Section("Modelo 3D") {
+                        Button { Task { await export(.usdz) } } label: { Label("USDZ", systemImage: "cube") }
+                        Button { Task { await export(.obj) } } label: { Label("OBJ", systemImage: "cube.transparent") }
+                    }
                 } label: {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 56, height: 56)
-                        .background(Circle().fill(Color(white: 0.13)))
+                    Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
+                        .background(Color.hsAction, in: Circle()).foregroundStyle(.white)
+                }
+                .accessibilityLabel("Exportar")
+                .disabled(plan == nil || busy != nil)
+            }
+            .font(.headline)
+            if let plan, !editing {
+                Button {
+                    withAnimation(.snappy) { detailsExpanded.toggle() }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "ruler")
+                            .foregroundStyle(Color.hsAccent)
+                        Text("Detalhes").font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text(PlanFormat.summary(plan.measurements))
+                            .font(.caption.monospacedDigit()).lineLimit(1).foregroundStyle(.secondary)
+                        Image(systemName: detailsExpanded ? "chevron.down" : "chevron.up")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if detailsExpanded {
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            StatsRow(items: [
+                                (plan.walls.count, "Paredes"), (plan.doors.count, "Portas"),
+                                (plan.windows.count, "Janelas"), (plan.objects.count, "Objetos")
+                            ])
+                            DisclosureCard(title: "Medidas", detail: PlanFormat.summary(plan.measurements)) {
+                                showMeasurements = true
+                            }
+                            DisclosureCard(title: "Objetos", detail: objectsSummary(plan)) { showObjects = true }
+                        }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: 184)
                 }
             }
-            .disabled(busy != nil || plan == nil)
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
-        .background(
-            UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous)
-                .fill(Color(white: 0.045))
-                .ignoresSafeArea(edges: .bottom)
-        )
+        .padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 6)
+        .background(Color.hsCanvas.ignoresSafeArea(edges: .bottom))
     }
 
     private var modePicker: some View {
@@ -473,7 +475,7 @@ struct ScanResultView: View {
                         .padding(.vertical, 8)
                         .background {
                             if mode == m {
-                                Capsule().fill(Color.black).matchedGeometryEffect(id: "mode", in: modeSpace)
+                                Capsule().fill(Color.hsCanvas).matchedGeometryEffect(id: "mode", in: modeSpace)
                             }
                         }
                 }
@@ -481,7 +483,7 @@ struct ScanResultView: View {
             }
         }
         .padding(4)
-        .background(Capsule().fill(Color(white: 0.14)))
+        .background(Capsule().fill(Color.hsSurface))
     }
 
     // MARK: - Folhas de medidas

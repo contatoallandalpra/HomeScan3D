@@ -2,76 +2,132 @@ import SwiftUI
 import ARKit
 import RoomPlan
 
-/// Ponte entre o RoomCaptureView (UIKit) e o SwiftUI.
-/// `scanIndex` muda a cada novo cômodo: o mesmo RoomCaptureView (e a mesma
-/// ARSession) é reaproveitado, o que mantém os cômodos alinhados.
+/// A câmera e o RoomPlan compartilham uma sessão. O desenho fica a cargo
+/// do ARSCNView para que o RoomPlan não trace retângulos sobre a imagem.
 struct RoomCaptureContainer: UIViewRepresentable {
     let arSession: ARSession
     let scanIndex: Int
     let stopRequested: Bool
-    let onFinished: (CapturedRoom) -> Void
+    let onHint: (String?) -> Void
+    let onFinished: (Result<CapturedRoom, Error>) -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onFinished: onFinished)
-    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> RoomCaptureView {
-        // Reaproveita a mesma ARSession para manter os cômodos alinhados (iOS 17+).
-        let view = RoomCaptureView(frame: .zero, arSession: arSession)
-        view.delegate = context.coordinator
-        context.coordinator.runningIndex = scanIndex
-        view.captureSession.run(configuration: RoomCaptureSession.Configuration())
+    func makeUIView(context: Context) -> ARSCNView {
+        let view = ARSCNView(frame: .zero)
+        view.session = arSession
+        view.scene = SCNScene()
+        view.debugOptions = []
+        view.autoenablesDefaultLighting = false
+        view.automaticallyUpdatesLighting = false
+        view.preferredFramesPerSecond = 30
+        view.delegate = context.coordinator.coverage
+        context.coordinator.start(self)
         return view
     }
 
-    func updateUIView(_ uiView: RoomCaptureView, context: Context) {
+    func updateUIView(_ view: ARSCNView, context: Context) {
         let coordinator = context.coordinator
-        coordinator.onFinished = onFinished
-        if scanIndex != coordinator.runningIndex {
-            // Próximo cômodo: volta a escanear na mesma sessão.
-            coordinator.runningIndex = scanIndex
-            coordinator.didStop = false
-            uiView.captureSession.run(configuration: RoomCaptureSession.Configuration())
-        } else if stopRequested && !coordinator.didStop {
-            coordinator.didStop = true
-            // pauseARSession: false mantém o rastreamento para o próximo cômodo.
-            uiView.captureSession.stop(pauseARSession: false)
+        if coordinator.index != scanIndex {
+            coordinator.start(self)
+        } else if stopRequested {
+            coordinator.finish()
         }
     }
 
-    static func dismantleUIView(_ uiView: RoomCaptureView, coordinator: Coordinator) {
-        // Saindo do scanner: para tudo, inclusive câmera e LiDAR.
-        if !coordinator.didStop {
-            coordinator.didStop = true
-            uiView.captureSession.stop(pauseARSession: true)
-        } else {
-            uiView.captureSession.arSession.pause()
-        }
+    static func dismantleUIView(_ view: ARSCNView, coordinator: Coordinator) {
+        view.delegate = nil
+        coordinator.cancel()
+        view.session.pause()
     }
 
-    // Nome Objective-C estável, exigido para classes aninhadas que adotam NSCoding.
-    @objc(HomeScan3DRoomCaptureCoordinator)
-    final class Coordinator: NSObject, RoomCaptureViewDelegate {
-        var didStop = false
-        var runningIndex = 0
-        var onFinished: (CapturedRoom) -> Void
+    final class Coordinator: NSObject, RoomCaptureSessionDelegate {
+        let coverage = CoverageRenderer()
+        private(set) var index = -1
+        private var capture: RoomCaptureSession?
+        private var finishing = false
+        private var buildTask: Task<Void, Never>?
+        private var onHint: ((String?) -> Void)?
+        private var onFinished: ((Result<CapturedRoom, Error>) -> Void)?
 
-        init(onFinished: @escaping (CapturedRoom) -> Void) {
-            self.onFinished = onFinished
-            super.init()
+        func start(_ input: RoomCaptureContainer) {
+            let first = index < 0
+            let session = input.arSession
+            index = input.scanIndex
+            onFinished = input.onFinished
+            onHint = input.onHint
+            finishing = false
+            // Reinicia a cobertura de cada cômodo sem zerar o referencial
+            // do mundo. O StructureBuilder depende desse alinhamento.
+            let config = (session.configuration?.copy() as? ARWorldTrackingConfiguration)
+                ?? ARWorldTrackingConfiguration()
+            if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
+                config.sceneReconstruction = .mesh
+            }
+            session.run(config, options: first ? [] : [.resetSceneReconstruction])
+            let next = RoomCaptureSession(arSession: session)
+            capture = next
+            next.delegate = self
+            coverage.setActive(true)
+            next.run(configuration: RoomCaptureSession.Configuration())
         }
 
-        // RoomCaptureViewDelegate herda de NSCoding.
-        required init?(coder: NSCoder) { return nil }
-        func encode(with coder: NSCoder) {}
-
-        func captureView(shouldPresent roomDataForProcessing: CapturedRoomData, error: Error?) -> Bool {
-            true
+        func finish() {
+            guard !finishing, let capture else { return }
+            finishing = true
+            coverage.setActive(false)
+            capture.stop(pauseARSession: false)
         }
 
-        func captureView(didPresent processedResult: CapturedRoom, error: Error?) {
-            if let error { print("RoomPlan: \(error)") }
-            DispatchQueue.main.async { self.onFinished(processedResult) }
+        func cancel() {
+            buildTask?.cancel()
+            coverage.setActive(false)
+            onFinished = nil
+            onHint = nil
+            capture?.delegate = nil
+            if !finishing { capture?.stop(pauseARSession: true) }
+            capture = nil
+        }
+
+        func captureSession(_ session: RoomCaptureSession, didProvide instruction: RoomCaptureSession.Instruction) {
+            let message: String?
+            switch instruction {
+            case .turnOnLight: message = "Aumente a iluminação."
+            case .slowDown: message = "Mova o iPhone mais devagar."
+            case .moveCloseToWall: message = "Aproxime-se da parede."
+            case .moveAwayFromWall: message = "Afaste-se um pouco da parede."
+            case .lowTexture: message = "Aponte para um canto ou uma porta."
+            default: message = nil
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.capture === session, !self.finishing else { return }
+                self.onHint?(message)
+            }
+        }
+
+        func captureSession(_ session: RoomCaptureSession, didEndWith data: CapturedRoomData, error: Error?) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.capture === session else { return }
+                self.coverage.setActive(false)
+                self.finishing = true
+                self.capture?.delegate = nil
+                self.capture = nil
+                if let error {
+                    self.onFinished?(.failure(error))
+                    return
+                }
+                self.buildTask = Task { @MainActor [weak self] in
+                    let result: Result<CapturedRoom, Error>
+                    do {
+                        let builder = RoomBuilder(options: [.beautifyObjects])
+                        result = .success(try await builder.capturedRoom(from: data))
+                    } catch {
+                        result = .failure(error)
+                    }
+                    guard !Task.isCancelled else { return }
+                    self?.onFinished?(result)
+                }
+            }
         }
     }
 }
