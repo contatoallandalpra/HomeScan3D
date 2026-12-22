@@ -60,7 +60,7 @@ final class ScanOverlayScene {
     init() {
         let blue = SCNMaterial()
         blue.lightingModel = .constant
-        blue.diffuse.contents = OverlayColor(red: 0.13, green: 0.25, blue: 0.95, alpha: 0.45)
+        blue.diffuse.contents = OverlayColor(red: 0.13, green: 0.25, blue: 0.95, alpha: 0.6)
         blue.blendMode = .alpha
         blue.readsFromDepthBuffer = true
         blue.writesToDepthBuffer = false

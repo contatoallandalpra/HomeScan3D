@@ -18,6 +18,8 @@ struct RoomCaptureContainer: UIViewRepresentable {
         let view = ARSCNView(frame: .zero)
         view.session = arSession
         view.scene = SCNScene()
+        view.isOpaque = true
+        view.backgroundColor = .black
         view.debugOptions = []
         view.autoenablesDefaultLighting = false
         view.automaticallyUpdatesLighting = false
