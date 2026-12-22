@@ -16,6 +16,9 @@ jobs:
         run: |
           xcrun --sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios17.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" $(find Sources -name '*.swift') 2>&1 | tee tc.txt | grep -E 'error:' | sort -u | head -8 | sed 's/^/::error::/' || true
           ! grep -q 'error:' tc.txt
+      - name: Fila
+        if: always()
+        run: swiftc -swift-version 5 ci-queue/main.swift Sources/Scan/LatestQueue.swift -o q && ./q
       - name: Renderizar
         if: always()
         run: |
