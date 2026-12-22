@@ -1,0 +1,29 @@
+name: Teste overlay
+on:
+  push:
+    branches: [teste-overlay-scan]
+permissions:
+  contents: write
+jobs:
+  t:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Checar tipos iOS
+        run: |
+          xcrun --sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios17.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" $(find Sources -name '*.swift') 2>&1 | tee tc.txt | grep -E 'error:' | sort -u | head -8 | sed 's/^/::error::/' || true
+          ! grep -q 'error:' tc.txt
+      - name: Renderizar
+        if: always()
+        run: |
+          swiftc -swift-version 5 ci-test/main.swift Sources/Scan/ScanOverlayScene.swift -o t 2>&1 | grep error: | sed 's/^/::error::/' || true
+          ./t 2>&1 | tee out.txt
+          grep -iE 'shader|error|fail' out.txt | head -5 | sed 's/^/::warning::/' || true
+      - name: Guardar imagem
+        if: always()
+        run: |
+          git config user.name ci; git config user.email ci@example.com
+          git checkout -b teste-overlay-img; git add -f overlay.png out.txt; git commit -m img; git push -f origin teste-overlay-img
