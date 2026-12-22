@@ -10,6 +10,8 @@ struct RoomCaptureContainer: UIViewRepresentable {
     let stopRequested: Bool
     let onHint: (String?) -> Void
     let onMeshWarning: (String?) -> Void
+    /// O LiDAR começou a ler o cômodo (ou desistimos de esperar).
+    let onReady: () -> Void
     let onFinished: (Result<CapturedRoom, Error>) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -23,7 +25,7 @@ struct RoomCaptureContainer: UIViewRepresentable {
         view.debugOptions = []
         view.autoenablesDefaultLighting = false
         view.automaticallyUpdatesLighting = false
-        view.preferredFramesPerSecond = 30
+        view.preferredFramesPerSecond = 60
         view.delegate = context.coordinator.coverage
         context.coordinator.start(self)
         return view
@@ -52,6 +54,7 @@ struct RoomCaptureContainer: UIViewRepresentable {
         private var buildTask: Task<Void, Never>?
         private var onHint: ((String?) -> Void)?
         private var onMeshWarning: ((String?) -> Void)?
+        private var onReady: (() -> Void)?
         private var meshTimer: Timer?
         private var meshAttempts = 0
         private var meshWaitStart = Date()
@@ -67,6 +70,7 @@ struct RoomCaptureContainer: UIViewRepresentable {
             onHint = input.onHint
             finishing = false
             onMeshWarning = input.onMeshWarning
+            onReady = input.onReady
             // Cada cômodo recomeça sem a malha anterior, mas com o mesmo
             // referencial do mundo. O StructureBuilder depende dele.
             needsMeshReset = !first
@@ -83,14 +87,14 @@ struct RoomCaptureContainer: UIViewRepresentable {
         // MARK: Malha do LiDAR
 
         /// Ao iniciar, o RoomPlan troca a configuração da ARSession e a malha
-        /// se perde. Por isso ela é ligada depois do início, e conferida a
-        /// cada segundo enquanto o cômodo é escaneado.
+        /// se perde. Por isso ela é ligada depois do início, e conferida
+        /// várias vezes por segundo, para as linhas não demorarem a surgir.
         private func watchMesh() {
             meshTimer?.invalidate()
             meshAttempts = 0
             meshWaitStart = Date()
             setMeshWarning(nil)
-            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.checkMesh() }
+            let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.checkMesh() }
             RunLoop.main.add(timer, forMode: .common)
             meshTimer = timer
         }
@@ -98,10 +102,16 @@ struct RoomCaptureContainer: UIViewRepresentable {
         private func checkMesh() {
             guard !finishing, capture != nil else { return }
             enableMeshIfNeeded()
+            let elapsed = Date().timeIntervalSince(meshWaitStart)
+            // A orientação inicial fica ao menos 3 s, para dar tempo de ler.
+            if (elapsed > 3 && coverage.hasSurfaces) || elapsed > 8 {
+                onReady?()
+                onReady = nil
+            }
             if coverage.hasSurfaces {
                 coverage.setVeilAllowed(true)
                 setMeshWarning(nil)
-            } else if Date().timeIntervalSince(meshWaitStart) > 8 {
+            } else if elapsed > 8 {
                 coverage.setVeilAllowed(false)
                 setMeshWarning(meshIsOn
                     ? "O LiDAR está ligado, mas ainda não leu nenhuma superfície. Aponte para uma parede a 1 ou 2 metros."
@@ -116,7 +126,7 @@ struct RoomCaptureContainer: UIViewRepresentable {
 
         private func enableMeshIfNeeded() {
             guard !finishing, let session = capture?.arSession,
-                  needsMeshReset || !meshIsOn, meshAttempts < 5,
+                  needsMeshReset || !meshIsOn, meshAttempts < 10,
                   ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh),
                   let config = session.configuration?.copy() as? ARWorldTrackingConfiguration
             else { return }
@@ -163,6 +173,7 @@ struct RoomCaptureContainer: UIViewRepresentable {
             onFinished = nil
             onHint = nil
             onMeshWarning = nil
+            onReady = nil
             capture?.delegate = nil
             if !finishing { capture?.stop(pauseARSession: true) }
             capture = nil
