@@ -1,0 +1,4 @@
+::notice::GPU Apple Paravirtual device
+::notice::tamanho 900
+::notice::malha: brancos 11% azul 0% fundo 88%
+::notice::sem malha: brancos 0% azul 100% fundo 0%
