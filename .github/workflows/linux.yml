@@ -1,0 +1,11 @@
+name: Teste conta
+on:
+  push:
+    branches: [teste-overlay-scan]
+    paths: ['.github/workflows/linux.yml']
+jobs:
+  l:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "::notice::linux ok"
