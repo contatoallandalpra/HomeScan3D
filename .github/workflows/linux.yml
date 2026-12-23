@@ -6,6 +6,7 @@ on:
 jobs:
   l:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
-      - run: echo "::notice::linux ok"
+      - uses: actions/checkout@v4
+      - run: swiftc -swift-version 5 ci-queue/main.swift Sources/Scan/LatestQueue.swift -o q && ./q
