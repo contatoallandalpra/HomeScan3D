@@ -59,6 +59,9 @@ struct DrawnPlan: Codable, Equatable {
         var depth: Double
         var height: Double
         var angle: Double
+        /// Altura da base em relação ao chão (TV na parede, armário aéreo).
+        /// Opcional para abrir plantas salvas antes deste campo existir.
+        var elevation: Double? = nil
     }
 
     var walls: [Wall] = []
@@ -120,11 +123,28 @@ struct DrawnPlan: Codable, Equatable {
             let c0 = box.corners[0], c1 = box.corners[1]
             return Item(category: box.category, center: box.center,
                         width: Double(box.width), depth: Double(box.depth), height: box.height,
-                        angle: atan2(Double(c1.y - c0.y), Double(c1.x - c0.x)))
+                        angle: atan2(Double(c1.y - c0.y), Double(c1.x - c0.x)),
+                        elevation: box.elevation - floorY > 0.1 ? box.elevation - floorY : nil)
         }
     }
 
     init() {}
+
+    /// Incorpora à planta os ajustes de móveis feitos no editor 2D.
+    func applying(_ edits: PlanEdits) -> DrawnPlan {
+        guard !edits.isEmpty else { return self }
+        var copy = self
+        copy.items = items.enumerated().compactMap { index, item in
+            guard !edits.removed.contains(index) else { return nil }
+            var item = item
+            item.angle += Double(edits.turns[index] ?? 0) * .pi / 2
+            if let o = edits.offsets[index] {
+                item.center = CGPoint(x: item.center.x + o.x, y: item.center.y + o.y)
+            }
+            return item
+        }
+        return copy
+    }
 
     // MARK: - Edição
 
@@ -227,7 +247,8 @@ struct DrawnPlan: Codable, Equatable {
         }
         for item in items {
             var m = simd_float4x4(simd_quatf(angle: Float(-item.angle), axis: SIMD3(0, 1, 0)))
-            m.columns.3 = SIMD4(Float(item.center.x), Float(item.height / 2), Float(item.center.y), 1)
+            m.columns.3 = SIMD4(Float(item.center.x), Float((item.elevation ?? 0) + item.height / 2),
+                                 Float(item.center.y), 1)
             g.objects.append(ScanElement(transform: m,
                                          dimensions: SIMD3(Float(item.width), Float(item.height), Float(item.depth)),
                                          category: item.category))

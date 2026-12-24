@@ -23,6 +23,8 @@ struct PlanBox {
     var corners: [CGPoint]
     var category: String
     var height: Double
+    /// Altura da base em relação ao mundo.
+    var elevation: Double = 0
 
     var name: String { PlanCatalog.name(category) }
 
@@ -216,7 +218,8 @@ struct FloorPlan {
             id: id,
             corners: corners.map { project(object.transform, $0) },
             category: object.category,
-            height: Double(object.dimensions.y)
+            height: Double(object.dimensions.y),
+            elevation: Double(object.transform.columns.3.y - object.dimensions.y / 2)
         )
     }
 

@@ -110,6 +110,7 @@ struct ScanResultView: View {
             if committed == nil { committed = Snapshot(drawn: drawn, edits: edits) }
         }
         .onChange(of: drawn) { applyDrawn() }
+        .onChange(of: storedPlan) { _, saved in adopt(saved) }
         .sheet(isPresented: $showObjects) {
             DetectedObjectsSheet(counts: PlanCatalog.counts(plan?.objects ?? []))
                 .presentationDetents([.medium, .large])
@@ -628,6 +629,20 @@ struct ScanResultView: View {
         geometry = scanned
         basePlan = FloorPlan(geometry: scanned)
         geometryVersion += 1
+    }
+
+    /// Planta gravada deste projeto. A aba "Medir em AR" também a altera.
+    private var storedPlan: DrawnPlan? { editsKey.flatMap { store.drawnPlan(for: $0) } }
+
+    /// Recebe o que mudou no AR com esta tela aberta. Entra no histórico, então dá para desfazer.
+    private func adopt(_ saved: DrawnPlan?) {
+        guard basePlan != nil, let key = editsKey, let saved, saved != drawn else { return }
+        selected = nil
+        wallSelection = nil
+        edits = store.edits(for: key)
+        drawn = saved
+        applyDrawn()
+        recordHistory()
     }
 
     private func applyDrawn() {

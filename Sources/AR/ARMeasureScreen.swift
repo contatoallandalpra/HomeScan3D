@@ -1,0 +1,585 @@
+import ARKit
+import AVFoundation
+import RoomPlan
+import SwiftUI
+
+/// Aba "Medir em AR": trena, caixas e móveis em tamanho real sobre a câmera.
+/// Com um projeto aberto, edita a mesma planta das abas 2D e 3D.
+struct ARMeasureScreen: View {
+    /// A aba está visível. Fora dela a câmera fica desligada.
+    let active: Bool
+
+    @EnvironmentObject private var store: ProjectStore
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var ar = ARMeasureController()
+
+    private enum Project: Equatable {
+        case room(UUID), house(UUID), manual(UUID)
+        var id: UUID {
+            switch self { case .room(let id), .house(let id), .manual(let id): return id }
+        }
+    }
+
+    @State private var permission = AVCaptureDevice.authorizationStatus(for: .video)
+    @State private var project: Project?
+    @State private var picking = false
+    @State private var choosingWall = false
+    @State private var editing = false
+    @State private var naming = false
+    @State private var name = ""
+    @State private var confirmDiscard = false
+    @State private var confirmRestart = false
+    @State private var loading = false
+
+    var body: some View {
+        ZStack {
+            Color.hsCanvas.ignoresSafeArea()
+            if !ARWorldTrackingConfiguration.isSupported {
+                ContentUnavailableView("AR não disponível", systemImage: "arkit",
+                                       description: Text("Este aparelho não tem suporte à medição em AR."))
+            } else if permission == .authorized {
+                ZStack {
+                    ARMeasureView(controller: ar)
+                    if aiming { reticle }
+                }
+                .ignoresSafeArea(edges: .top)
+                VStack(spacing: 10) {
+                    topBar
+                    messages
+                    Spacer()
+                    controls
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
+                if loading { ProgressView("Abrindo a planta…").padding(20).background(.black.opacity(0.8), in: Capsule()) }
+            } else if permission == .notDetermined {
+                ProgressView("Preparando a câmera…")
+            } else {
+                ContentUnavailableView {
+                    Label("Sem acesso à câmera", systemImage: "camera")
+                } description: {
+                    Text("Permita o uso da câmera nos Ajustes para medir em AR.")
+                } actions: {
+                    Button("Abrir Ajustes") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    }.buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .onChange(of: active, initial: true) { activityChanged() }
+        .onChange(of: permission) { activityChanged() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { permission = AVCaptureDevice.authorizationStatus(for: .video) }
+        }
+        .sheet(isPresented: $picking) { projectPicker }
+        .sheet(isPresented: $choosingWall) {
+            WallChooser(plan: ar.plan) { a, b in ar.beginAligning(a: a, b: b) }
+        }
+        .sheet(isPresented: $editing) {
+            if let item = ar.selectedItem {
+                ARItemSheet(item: item) { ar.updateSelected($0) }.presentationDetents([.medium, .large])
+            }
+        }
+        .alert("Salvar como planta", isPresented: $naming) {
+            TextField("Ex.: Quarto", text: $name)
+            Button("Salvar") { saveNew() }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("A planta fica na aba Projetos e continua ligada a esta tela.")
+        }
+        .alert(ar.notice ?? "", isPresented: Binding(get: { ar.notice != nil }, set: { if !$0 { ar.notice = nil } })) {
+            Button("OK", role: .cancel) {}
+        }
+        .confirmationDialog("Descartar esta medição?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+            Button("Descartar e continuar", role: .destructive) { picking = true }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("As caixas, os móveis e as paredes marcados aqui ainda não foram salvos como planta.")
+        }
+        .confirmationDialog("Recomeçar o rastreamento?", isPresented: $confirmRestart, titleVisibility: .visible) {
+            Button("Recomeçar", role: .destructive) { ar.restartTracking() }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("A planta continua salva, mas será preciso encaixá-la no cômodo de novo. As medidas da trena são apagadas.")
+        }
+    }
+
+    // MARK: - Partes
+
+    private var aiming: Bool { ar.aligning != nil || ar.tool != .none || !ar.aligned }
+
+    private var reticle: some View {
+        ZStack {
+            Circle().stroke(.white, lineWidth: 2).frame(width: 34, height: 34)
+            Circle().fill(ar.aimReady ? Color.green : .white.opacity(0.5)).frame(width: 7, height: 7)
+        }
+        .shadow(radius: 3)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                if project == nil && hasContent { confirmDiscard = true } else { picking = true }
+            } label: {
+                Label(projectName, systemImage: "folder").lineLimit(1).pillStyle()
+            }
+            Spacer(minLength: 0)
+            if project == nil && hasContent {
+                Button { name = ""; naming = true } label: { Text("Salvar").pillStyle(prominent: true) }
+            }
+            CircleIconButton(systemName: "arrow.uturn.backward", size: 40) { ar.undo() }
+                .disabled(!ar.canUndo).opacity(ar.canUndo ? 1 : 0.4)
+                .accessibilityLabel("Desfazer")
+            Menu {
+                Toggle("Mostrar paredes", isOn: $ar.showWalls)
+                Toggle("Medidas de todos os móveis", isOn: $ar.showDimensions)
+                if ar.hasTapes {
+                    Button { ar.clearTapes() } label: { Label("Apagar medidas da trena", systemImage: "eraser") }
+                }
+                if project != nil {
+                    Button { startAligning() } label: { Label("Encaixar de novo", systemImage: "square.dashed") }
+                }
+                Button(role: .destructive) { confirmRestart = true } label: {
+                    Label("Recomeçar rastreamento", systemImage: "arrow.counterclockwise")
+                }
+            } label: {
+                Image(systemName: "ellipsis").font(.headline).frame(width: 40, height: 40)
+                    .background(Color.hsSurface, in: Circle())
+            }
+            .accessibilityLabel("Mais opções")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .padding(.top, 6)
+    }
+
+    @ViewBuilder
+    private var messages: some View {
+        if let text = ar.readout ?? ar.selectedItem.map({ PlanCatalog.name($0.category) + " · " + ARMeasureController.sizeText($0) }) {
+            Text(text).font(.headline.monospacedDigit())
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(.black.opacity(0.72), in: Capsule())
+        }
+        if let text = ar.status ?? instruction {
+            Text(text).font(.subheadline.weight(.medium)).multilineTextAlignment(.center)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 18))
+        }
+        if ar.relocalizing {
+            Button("Não consigo, recomeçar") { confirmRestart = true }
+                .font(.subheadline).buttonStyle(.bordered)
+        }
+    }
+
+    private var instruction: String? {
+        if let step = ar.aligning {
+            return step.firstCorner == nil
+                ? "Mire no canto 1 da parede, no encontro com o chão, e toque em Marcar."
+                : "Agora mire no canto 2 da mesma parede e toque em Marcar."
+        }
+        if !ar.aligned {
+            return ar.plan.walls.isEmpty
+                ? "Esta planta não tem paredes. Mire no chão onde ela deve ficar."
+                : "Encaixe a planta no cômodo: escolha uma parede que você consiga ver de canto a canto."
+        }
+        switch ar.tool {
+        case .none:
+            return hasContent || ar.hasTapes ? nil : "Escolha uma ferramenta ou coloque um móvel no chão."
+        case .tape:
+            return ar.draft.isEmpty ? "Mire no primeiro ponto e toque em +." : "Mire no outro ponto e toque em +."
+        case .box:
+            switch ar.draft.count {
+            case 0: return "Mire no primeiro canto, no chão."
+            case 1: return "Mire no segundo canto, para definir a largura."
+            case 2: return "Afaste a mira para definir a profundidade."
+            default: return "Suba a mira até a altura desejada, ou toque em Só área."
+            }
+        case .wall:
+            return ar.draft.isEmpty ? "Mire num canto do cômodo, no encontro com o chão." : "Mire no próximo canto. Volte ao primeiro para fechar."
+        }
+    }
+
+    @ViewBuilder
+    private var controls: some View {
+        if ar.aligning != nil {
+            HStack(spacing: 24) {
+                Button("Cancelar") { ar.cancelAligning() }.buttonStyle(.bordered)
+                Button { ar.mark() } label: { Label("Marcar", systemImage: "scope").pillStyle(prominent: true) }
+                    .disabled(!ar.aimReady)
+            }
+            .foregroundStyle(.white)
+        } else if !ar.aligned {
+            Button {
+                if ar.plan.walls.isEmpty { ar.placeHere() } else { choosingWall = true }
+            } label: {
+                Label(ar.plan.walls.isEmpty ? "Colocar aqui" : "Escolher parede", systemImage: "square.dashed")
+                    .foregroundStyle(.white).pillStyle(prominent: true)
+            }
+        } else {
+            VStack(spacing: 12) {
+                if ar.canFlip && ar.selected == nil && ar.tool == .none {
+                    Button { ar.flipAlignment() } label: {
+                        Label("A planta está do outro lado da parede", systemImage: "arrow.left.arrow.right").pillStyle()
+                    }
+                }
+                if ar.selectedItem != nil { itemControls }
+                if ar.tool != .none { markControls }
+                toolBar
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+        }
+    }
+
+    private var itemControls: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 18) {
+                CircleIconButton(systemName: "trash", size: 50) { ar.removeSelected() }.accessibilityLabel("Apagar")
+                CircleIconButton(systemName: "pencil", size: 50) { editing = true }.accessibilityLabel("Editar medidas")
+                CircleIconButton(systemName: "plus.square.on.square", size: 50) { ar.duplicateSelected() }
+                    .accessibilityLabel("Duplicar")
+            }
+            HStack(spacing: 10) {
+                Image(systemName: "rotate.right")
+                Slider(value: angle, in: -180...180, step: 1) { began in if !began { ar.endTurn() } }
+                Text("\(Int(angle.wrappedValue))°").font(.subheadline.monospacedDigit()).frame(width: 48, alignment: .trailing)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 6)
+            .background(Color.hsSurface.opacity(0.92), in: Capsule())
+        }
+    }
+
+    private var angle: Binding<Double> {
+        Binding(get: {
+            let degrees = (ar.selectedItem?.angle ?? 0) * 180 / .pi
+            return (degrees - (degrees / 360).rounded() * 360).rounded()
+        }, set: { ar.turnSelected(to: $0) })
+    }
+
+    private var markControls: some View {
+        HStack(spacing: 24) {
+            Button { ar.setTool(ar.tool) } label: { Text(ar.tool == .wall ? "Concluir" : "Cancelar").pillStyle() }
+            Button { ar.mark() } label: {
+                Image(systemName: ar.tool == .box && ar.draft.count == 3 ? "checkmark" : "plus")
+                    .font(.title.weight(.semibold)).frame(width: 66, height: 66)
+                    .background(Color.hsAction, in: Circle())
+                    .overlay(Circle().stroke(.white, lineWidth: 2))
+            }
+            .disabled(!ar.aimReady).opacity(ar.aimReady ? 1 : 0.5)
+            .accessibilityLabel("Marcar ponto")
+            if ar.tool == .box && ar.draft.count == 3 {
+                Button { ar.finishFlat() } label: { Text("Só área").pillStyle() }
+            } else {
+                Text("Cancelar").pillStyle().hidden()
+            }
+        }
+    }
+
+    private var toolBar: some View {
+        HStack(spacing: 6) {
+            toolButton(.tape, "Trena", "ruler")
+            toolButton(.box, "Caixa", "cube")
+            toolButton(.wall, "Parede", "square.split.2x2")
+            Menu {
+                ForEach(PlanCatalog.addable, id: \.self) { category in
+                    Button { ar.add(category) } label: {
+                        Label(PlanCatalog.name(category), systemImage: PlanCatalog.icon(category))
+                    }
+                }
+            } label: { toolLabel("Móvel", "sofa", active: false) }
+        }
+        .padding(6)
+        .background(Color.hsSurface.opacity(0.94), in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func toolButton(_ tool: ARMeasureController.Tool, _ title: String, _ icon: String) -> some View {
+        Button { ar.setTool(tool) } label: { toolLabel(title, icon, active: ar.tool == tool) }
+    }
+
+    private func toolLabel(_ title: String, _ icon: String, active: Bool) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon).font(.title3)
+            Text(title).font(.caption.weight(.medium))
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .background(active ? Color.hsAction : .clear, in: RoundedRectangle(cornerRadius: 15))
+        .contentShape(Rectangle())
+    }
+
+    // MARK: - Projeto
+
+    private var hasContent: Bool { !ar.plan.items.isEmpty || !ar.plan.walls.isEmpty }
+
+    private var projectName: String {
+        switch project {
+        case nil: return "Medição livre"
+        case .room(let id)?: return store.rooms.first { $0.id == id }?.name ?? "Cômodo"
+        case .house(let id)?: return store.houseName(for: id) ?? "Casa"
+        case .manual(let id)?: return store.manualProjects.first { $0.id == id }?.name ?? "Planta"
+        }
+    }
+
+    private var projectPicker: some View {
+        NavigationStack {
+            List {
+                Section {
+                    row("Medição livre", "ruler") { project = nil; ar.openFree() }
+                } footer: {
+                    Text("Meça e monte móveis sem uma planta. Depois dá para salvar como uma planta nova.")
+                }
+                if !store.rooms.isEmpty {
+                    Section("Escaneados") {
+                        ForEach(store.sessionGroups) { group in
+                            if group.rooms.count >= 2 {
+                                row(store.houseName(for: group.id) ?? "Casa", "house.fill") { open(.house(group.id)) }
+                            }
+                            ForEach(group.rooms) { room in row(room.name, "viewfinder") { open(.room(room.id)) } }
+                        }
+                    }
+                }
+                if !store.manualProjects.isEmpty {
+                    Section("Plantas desenhadas") {
+                        ForEach(store.manualProjects) { item in
+                            row(item.name, "pencil.and.ruler") { open(.manual(item.id)) }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Abrir em AR")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Fechar") { picking = false } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func row(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button {
+            picking = false
+            action()
+        } label: { Label(title, systemImage: icon) }
+            .foregroundStyle(.primary)
+    }
+
+    private func open(_ target: Project) {
+        Task {
+            loading = true
+            defer { loading = false }
+            guard let plan = await plan(for: target) else {
+                ar.notice = "Não foi possível abrir essa planta."
+                return
+            }
+            project = target
+            ar.open(plan)
+        }
+    }
+
+    /// A planta como aparece no editor 2D: a editada, se houver, ou a do scan, com os ajustes dos móveis.
+    private func plan(for target: Project) async -> DrawnPlan? {
+        let edits = store.edits(for: target.id)
+        if let drawn = store.drawnPlan(for: target.id) { return drawn.applying(edits) }
+        switch target {
+        case .room(let id):
+            guard let room = store.rooms.first(where: { $0.id == id }) else { return nil }
+            return DrawnPlan(from: FloorPlan(room: room.room).applying(edits))
+        case .house(let id):
+            guard let group = store.sessionGroups.first(where: { $0.id == id }),
+                  let built = try? await HouseBuilder.build(from: group.rooms.map(\.room)) else { return nil }
+            return DrawnPlan(from: FloorPlan(structure: built).applying(edits))
+        case .manual:
+            return store.manualProjects.contains { $0.id == target.id } ? DrawnPlan() : nil
+        }
+    }
+
+    private func save(_ plan: DrawnPlan) {
+        guard let project else { return }
+        store.setDrawnPlan(plan, for: project.id)
+        // Os ajustes do editor 2D já foram incorporados à planta.
+        store.setEdits(PlanEdits(), for: project.id)
+    }
+
+    private func saveNew() {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let created = store.createManualProject(name: trimmed.isEmpty ? "Medição em AR" : trimmed, plan: ar.plan)
+        project = .manual(created.id)
+    }
+
+    private func startAligning() {
+        if ar.plan.walls.isEmpty { ar.placeHere() } else { choosingWall = true }
+    }
+
+    private func activityChanged() {
+        guard active else { return ar.stop() }
+        if permission == .notDetermined {
+            Task {
+                _ = await AVCaptureDevice.requestAccess(for: .video)
+                permission = AVCaptureDevice.authorizationStatus(for: .video)
+            }
+        }
+        guard permission == .authorized, ARWorldTrackingConfiguration.isSupported else { return }
+        ar.onChange = { save($0) }
+        ar.start()
+        // Traz o que mudou no editor 2D enquanto a aba estava fechada.
+        guard let current = project else { return }
+        Task {
+            if let plan = await plan(for: current) {
+                if project == current { ar.refresh(plan) }
+            } else if !exists(current) {
+                project = nil
+                ar.openFree()
+            }
+        }
+    }
+
+    private func exists(_ target: Project) -> Bool {
+        switch target {
+        case .room(let id): return store.rooms.contains { $0.id == id }
+        case .house(let id): return store.sessionGroups.contains { $0.id == id }
+        case .manual(let id): return store.manualProjects.contains { $0.id == id }
+        }
+    }
+}
+
+private struct ARMeasureView: UIViewRepresentable {
+    let controller: ARMeasureController
+    func makeUIView(context: Context) -> ARSCNView { controller.view }
+    func updateUIView(_ view: ARSCNView, context: Context) {}
+}
+
+/// Mini planta para escolher a parede que será marcada no cômodo.
+private struct WallChooser: View {
+    let plan: DrawnPlan
+    let onChoose: (CGPoint, CGPoint) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var chosen: UUID?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                Text("Toque numa parede que você consiga ver de canto a canto. Quanto mais longa, melhor o encaixe.")
+                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                GeometryReader { geo in
+                    let transform = PlanTransform(bounds: bounds, size: geo.size, padding: 36)
+                    Canvas { context, _ in draw(in: &context, transform) }
+                        .contentShape(Rectangle())
+                        .gesture(SpatialTapGesture().onEnded { chosen = nearest(to: $0.location, transform) })
+                }
+                .background(Color.hsCanvas, in: RoundedRectangle(cornerRadius: 18))
+                Text(chosenWall.map { "Parede de " + PlanFormat.meters($0.length) + ". Marque primeiro o canto 1, depois o 2." }
+                     ?? "Nenhuma parede escolhida")
+                    .font(.subheadline.monospacedDigit())
+            }
+            .padding()
+            .navigationTitle("Encaixar a planta")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Continuar") {
+                        if let wall = chosenWall { onChoose(wall.a, wall.b) }
+                        dismiss()
+                    }
+                    .disabled(chosenWall == nil)
+                }
+            }
+        }
+        .onAppear { chosen = plan.walls.max { $0.length < $1.length }?.id }
+    }
+
+    private var chosenWall: DrawnPlan.Wall? { chosen.flatMap { plan.wall($0) } }
+
+    private var bounds: CGRect {
+        let points = plan.walls.flatMap { [$0.a, $0.b] }
+        let xs = points.map(\.x), ys = points.map(\.y)
+        guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else {
+            return CGRect(x: 0, y: 0, width: 1, height: 1)
+        }
+        return CGRect(x: x0, y: y0, width: max(x1 - x0, 0.5), height: max(y1 - y0, 0.5))
+    }
+
+    private func draw(in context: inout GraphicsContext, _ t: PlanTransform) {
+        for item in plan.items {
+            var path = Path()
+            path.addLines(item.corners.map { t.toView($0) })
+            path.closeSubpath()
+            context.stroke(path, with: .color(.white.opacity(0.35)), lineWidth: 1)
+        }
+        for wall in plan.walls {
+            var path = Path()
+            path.move(to: t.toView(wall.a))
+            path.addLine(to: t.toView(wall.b))
+            let on = wall.id == chosen
+            context.stroke(path, with: .color(on ? .orange : .white.opacity(0.85)),
+                           style: StrokeStyle(lineWidth: on ? 6 : 3, lineCap: .round))
+        }
+        guard let wall = chosenWall else { return }
+        for (number, point) in [("1", wall.a), ("2", wall.b)] {
+            let p = t.toView(point)
+            context.fill(Path(ellipseIn: CGRect(x: p.x - 13, y: p.y - 13, width: 26, height: 26)), with: .color(.orange))
+            context.draw(Text(number).font(.headline).foregroundStyle(.black), at: p)
+        }
+    }
+
+    private func nearest(to p: CGPoint, _ t: PlanTransform) -> UUID? {
+        func distance(_ wall: DrawnPlan.Wall) -> CGFloat {
+            let a = t.toView(wall.a), b = t.toView(wall.b)
+            let dx = b.x - a.x, dy = b.y - a.y, length = dx * dx + dy * dy
+            let k = length > 0 ? max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / length)) : 0
+            return hypot(p.x - a.x - k * dx, p.y - a.y - k * dy)
+        }
+        return plan.walls.min { distance($0) < distance($1) }?.id
+    }
+}
+
+/// Tipo e medidas exatas do móvel ou da caixa.
+private struct ARItemSheet: View {
+    @State var item: DrawnPlan.Item
+    let onSave: (DrawnPlan.Item) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var elevation: Double
+
+    init(item: DrawnPlan.Item, onSave: @escaping (DrawnPlan.Item) -> Void) {
+        _item = State(initialValue: item)
+        _elevation = State(initialValue: item.elevation ?? 0)
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Picker("Tipo", selection: $item.category) {
+                    ForEach(categories, id: \.self) { Text(PlanCatalog.name($0)).tag($0) }
+                }
+                Section("Medidas") {
+                    MeterField(title: "Largura", value: $item.width)
+                    MeterField(title: "Profundidade", value: $item.depth)
+                    MeterField(title: "Altura", value: $item.height)
+                    MeterField(title: "Altura do chão até a base", value: $elevation)
+                }
+            }
+            .navigationTitle("Editar")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Salvar") {
+                        item.width = min(max(item.width, 0.02), 20)
+                        item.depth = min(max(item.depth, 0.02), 20)
+                        item.height = min(max(item.height, 0.01), 10)
+                        item.elevation = elevation > 0.005 ? min(elevation, 10) : nil
+                        onSave(item)
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    private var categories: [String] {
+        let all = ["box"] + PlanCatalog.addable
+        return all.contains(item.category) ? all : all + [item.category]
+    }
+}

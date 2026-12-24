@@ -3,6 +3,12 @@
 App pessoal para escanear a casa em 3D com o LiDAR do iPhone (RoomPlan, iOS 17+).
 Compila no GitHub Actions e instala pelo Windows com o Sideloadly. Não precisa de Mac.
 
+## Novidades da versão 1.4
+
+- Aba **Medir em AR**: trena, caixas com altura, paredes marcadas no chão e móveis translúcidos em tamanho real, com medidas e a distância livre até a parede ou o móvel mais próximo.
+- Abra um projeto nessa aba e marque os dois cantos de uma parede para encaixar a planta no cômodo. O que mudar no AR aparece na planta e no 3D, e vice-versa.
+- As medidas em AR são aproximadas. Confira com trena antes de comprar algo justo.
+
 ## Novidades da versão 1.3
 
 - As linhas brancas aparecem mais rápido: a malha é montada em segundo plano, as áreas novas têm prioridade e a câmera roda a 60 quadros por segundo.
@@ -93,6 +99,10 @@ Sources/
   Storage/ProjectStore.swift    persistência em JSON
   Scan/ScanSession.swift        ARSession compartilhada entre cômodos
   Scan/RoomCaptureContainer.swift  RoomCaptureView dentro do SwiftUI
+  AR/ARMeasureScreen.swift      aba Medir em AR: ferramentas, projeto e folhas de edição
+  AR/ARMeasureController.swift  sessão AR, mira, medições, gestos e encaixe da planta
+  AR/ARNodes.swift              linhas, etiquetas e móveis translúcidos
+  AR/PlanAlignment.swift        planta para o mundo real e distâncias livres
   Merge/HouseBuilder.swift      StructureBuilder
   Views/HomeView.swift          lista, montar casa, preview
   Views/ScanScreen.swift        tela de captura

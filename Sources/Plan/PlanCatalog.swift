@@ -19,6 +19,7 @@ enum PlanCatalog {
         "fireplace": ("Lareira", "Lareiras", "fireplace.fill"),
         "television": ("TV", "TVs", "tv.fill"),
         "stairs": ("Escada", "Escadas", "stairs"),
+        "box": ("Caixa", "Caixas", "shippingbox.fill"),
     ]
 
     /// Categorias que podem ser adicionadas à mão, na ordem do menu.

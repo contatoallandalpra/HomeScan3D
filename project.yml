@@ -6,7 +6,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.3"
+    MARKETING_VERSION: "1.4"
     CURRENT_PROJECT_VERSION: "1"
     HS_BUILD_DATE: ""
 targets:
@@ -20,7 +20,7 @@ targets:
       path: Resources/Info.plist
       properties:
         CFBundleDisplayName: HomeScan3D
-        NSCameraUsageDescription: "A câmera e o LiDAR são usados para escanear os cômodos em 3D."
+        NSCameraUsageDescription: "A câmera e o LiDAR são usados para escanear os cômodos em 3D e para medir em AR."
         UILaunchScreen: {}
         UIRequiredDeviceCapabilities: [arkit]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
