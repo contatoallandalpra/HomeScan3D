@@ -1,0 +1,38 @@
+# Alternativa ao GitHub Actions quando faltam Macs lá.
+# Só roda quando alguém clica em "Start new build" (sem gatilho automático),
+# para não gastar os minutos gratuitos da conta pessoal.
+workflows:
+  ipa:
+    name: Build IPA
+    max_build_duration: 20
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Instalar XcodeGen
+        script: which xcodegen || brew install xcodegen
+      - name: Gerar projeto Xcode
+        script: xcodegen generate
+      - name: Compilar (sem assinatura)
+        script: |
+          set -e
+          xcodebuild \
+            -project HomeScan3D.xcodeproj \
+            -target HomeScan3D \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION="$(TZ=America/Sao_Paulo date '+%y%m%d%H%M')" \
+            HS_BUILD_DATE="$(TZ=America/Sao_Paulo date '+%d/%m/%Y %H:%M')" \
+            build
+      - name: Empacotar .ipa
+        script: |
+          set -e
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/HomeScan3D.app Payload/
+          zip -qry HomeScan3D.ipa Payload
+    artifacts:
+      - HomeScan3D.ipa
