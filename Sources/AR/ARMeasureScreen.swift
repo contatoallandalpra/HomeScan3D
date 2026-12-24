@@ -225,6 +225,9 @@ struct ARMeasureScreen: View {
         }
         switch ar.tool {
         case .none:
+            if ar.selected != nil {
+                return ar.knowsResize ? nil : "Arraste o móvel para mover. Puxe as bolinhas laranja para mudar o tamanho."
+            }
             return hasContent || ar.hasTapes ? nil : "Escolha uma ferramenta ou coloque um móvel no chão."
         case .tape:
             return ar.draft.isEmpty ? "Mire no primeiro ponto e toque em +." : "Mire no outro ponto e toque em +."

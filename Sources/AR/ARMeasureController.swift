@@ -42,6 +42,8 @@ final class ARMeasureController: NSObject, ObservableObject {
     @Published private(set) var status: String?
     @Published private(set) var relocalizing = false
     @Published private(set) var hasTapes = false
+    /// Já puxou uma alça alguma vez: a dica não precisa mais aparecer.
+    @Published private(set) var knowsResize = UserDefaults.standard.bool(forKey: "arKnowsResize")
     @Published var notice: String?
     @Published var showWalls = true { didSet { rebuild() } }
     @Published var showDimensions = false { didSet { rebuild() } }
@@ -74,6 +76,10 @@ final class ARMeasureController: NSObject, ObservableObject {
     private var moving: (index: Int, item: DrawnPlan.Item)?
     private var dragOffset: CGPoint?
     private var turnBase: Double?
+    /// Lado sendo puxado: o móvel como estava, a linha do puxão no mundo e onde o dedo começou nela.
+    private var resizing: (handle: ResizeHandle, item: DrawnPlan.Item, origin: SIMD3<Float>, axis: SIMD3<Float>,
+                           start: Float, wall: Double?)?
+    private var touchingWall = false
     private var itemNodes: [SCNNode] = []
     private let gapsNode = SCNNode()
     private let haptic = UIImpactFeedbackGenerator(style: .light)
@@ -478,7 +484,7 @@ final class ARMeasureController: NSObject, ObservableObject {
 
     /// Grava quando nenhum dedo está mais arrastando nem girando.
     private func endMoving() {
-        guard dragOffset == nil, turnBase == nil, let moved = moving else { return }
+        guard dragOffset == nil, turnBase == nil, resizing == nil, let moved = moving else { return }
         moving = nil
         guard plan.items.indices.contains(moved.index), plan.items[moved.index] != moved.item else { return }
         edit { $0.items[moved.index] = moved.item }
@@ -518,6 +524,78 @@ final class ARMeasureController: NSObject, ObservableObject {
         updateSelected(item)
     }
 
+    // MARK: - Tamanho
+
+    /// Alça do móvel selecionado sob o dedo.
+    private func handle(at point: CGPoint) -> ResizeHandle? {
+        guard !planNode.isHidden, let item = selectedItem else { return nil }
+        let size = Self.size(of: item)
+        func onScreen(_ local: SIMD3<Float>) -> CGPoint? {
+            let p = view.projectPoint(SCNVector3(worldPoint(local, of: item)))
+            return p.z > 0 && p.z < 1 ? CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)) : nil
+        }
+        guard let middle = onScreen(SIMD3(0, size.y / 2, 0)) else { return nil }
+        var best: (handle: ResizeHandle, distance: CGFloat)?
+        for handle in ResizeHandle.allCases {
+            guard let p = onScreen(handle.local(size)) else { continue }
+            let distance = hypot(p.x - point.x, p.y - point.y)
+            // Em móvel pequeno na tela a área de toque encolhe, para sobrar meio por onde arrastar.
+            let reach = min(34, max(14, hypot(p.x - middle.x, p.y - middle.y) * 0.6))
+            if distance < reach, distance < best?.distance ?? .infinity { best = (handle, distance) }
+        }
+        return best?.handle
+    }
+
+    private static func size(of item: DrawnPlan.Item) -> SIMD3<Float> {
+        SIMD3(Float(item.width), Float(item.height), Float(item.depth))
+    }
+
+    private func worldPoint(_ local: SIMD3<Float>, of item: DrawnPlan.Item) -> SIMD3<Float> {
+        let p = item.point(Double(local.x), Double(local.z))
+        return planNode.simdConvertPosition(SIMD3(Float(p.x), Float(item.base) + local.y, Float(p.y)), to: nil)
+    }
+
+    private func beginResize(_ handle: ResizeHandle, at point: CGPoint) -> Bool {
+        guard let index = selected, let item = selectedItem else { return false }
+        let local = handle.local(Self.size(of: item))
+        let origin = worldPoint(local, of: item)
+        let axis = simd_normalize(worldPoint(local + handle.direction, of: item) - origin)
+        guard let start = position(along: axis, from: origin, at: point), beginMoving() else { return false }
+        // Espaço livre desse lado, para encostar certinho na parede ou no móvel vizinho.
+        let side = item.point(Double(local.x), Double(local.z))
+        let wall = handle == .top ? nil : Clearance.around(index, in: plan)
+            .first { hypot($0.from.x - side.x, $0.from.y - side.y) < 0.001 }?.distance
+        resizing = (handle, item, origin, axis, start, wall)
+        touchingWall = false
+        return true
+    }
+
+    private func resize(at point: CGPoint) {
+        guard let r = resizing, let now = position(along: r.axis, from: r.origin, at: point) else { return }
+        var amount = Double(now - r.start)
+        let touching = r.wall.map { abs($0 - amount) < 0.03 } ?? false
+        if touching, let wall = r.wall { amount = wall }
+        var item = r.handle.resized(r.item, by: amount)
+        item.angle = moving?.item.angle ?? item.angle
+        guard item != moving?.item else { return }
+        moving?.item = item
+        if touching && !touchingWall { haptic.impactOccurred() }
+        touchingWall = touching
+        showMoving(resized: true)
+        live.text = Self.sizeText(item)
+    }
+
+    /// Quanto o dedo andou ao longo da linha: o ponto dela mais próximo do raio que sai do toque.
+    private func position(along axis: SIMD3<Float>, from origin: SIMD3<Float>, at point: CGPoint) -> Float? {
+        guard let ray = ray(at: point) else { return nil }
+        let w = origin - ray.origin
+        let b = simd_dot(axis, ray.direction)
+        let spread = 1 - b * b
+        // Olhando quase na direção da linha, um milímetro na tela viraria metros.
+        guard spread > 0.03 else { return nil }
+        return (b * simd_dot(ray.direction, w) - simd_dot(axis, w)) / spread
+    }
+
     // MARK: - Alterações
 
     private func edit(_ change: (inout DrawnPlan) -> Void) {
@@ -554,6 +632,7 @@ final class ARMeasureController: NSObject, ObservableObject {
         moving = nil
         dragOffset = nil
         turnBase = nil
+        resizing = nil
         clear(planNode)
         planNode.simdPosition = SIMD3(Float(alignment.tx), floorY ?? 0, Float(alignment.tz))
         planNode.simdOrientation = alignment.orientation
@@ -587,9 +666,15 @@ final class ARMeasureController: NSObject, ObservableObject {
     }
 
     /// Mostra o móvel no lugar novo sem refazer a cena.
-    private func showMoving() {
+    private func showMoving(resized: Bool = false) {
         guard let moving, itemNodes.indices.contains(moving.index) else { return }
-        let node = itemNodes[moving.index], item = moving.item
+        let item = moving.item
+        if resized {
+            itemNodes[moving.index].removeFromParentNode()
+            itemNodes[moving.index] = ARNodes.furniture(item, name: "item:\(moving.index)", selected: true, dimensions: true)
+            planNode.addChildNode(itemNodes[moving.index])
+        }
+        let node = itemNodes[moving.index]
         node.simdPosition = SIMD3(Float(item.center.x), Float(item.base), Float(item.center.y))
         node.simdOrientation = simd_quatf(angle: Float(-item.angle), axis: SIMD3(0, 1, 0))
         var preview = plan
@@ -658,7 +743,8 @@ final class ARMeasureController: NSObject, ObservableObject {
                 draftNode.addChildNode(ARNodes.dimension(last, aim, ARNodes.orange, text: text))
             }
         }
-        if live.text != text { live.text = text }
+        // Enquanto se puxa um lado, a etiqueta é do tamanho do móvel.
+        if resizing == nil, live.text != text { live.text = text }
     }
 
     static func sizeText(_ item: DrawnPlan.Item) -> String {
@@ -674,17 +760,22 @@ final class ARMeasureController: NSObject, ObservableObject {
 
     /// Onde o toque encontra o plano do chão (ou da base do móvel), mesmo com objetos na frente.
     private func floorPoint(at point: CGPoint, height: Float) -> CGPoint? {
-        guard let floorY, view.bounds.width > 0 else { return nil }
-        let near = view.unprojectPoint(SCNVector3(Float(point.x), Float(point.y), 0))
-        let far = view.unprojectPoint(SCNVector3(Float(point.x), Float(point.y), 1))
-        let origin = SIMD3<Float>(near.x, near.y, near.z)
-        let direction = simd_normalize(SIMD3<Float>(far.x, far.y, far.z) - origin)
+        guard let floorY, let (origin, direction) = ray(at: point) else { return nil }
         let y = floorY + height
         guard abs(direction.y) > 0.02 else { return nil }
         let t = (y - origin.y) / direction.y
         guard t > 0, t < 12 else { return nil }
         let hit = origin + direction * t
         return CGPoint(x: Double(hit.x), y: Double(hit.z))
+    }
+
+    /// Raio que sai da câmera e passa pelo ponto da tela.
+    private func ray(at point: CGPoint) -> (origin: SIMD3<Float>, direction: SIMD3<Float>)? {
+        guard view.bounds.width > 0 else { return nil }
+        let near = view.unprojectPoint(SCNVector3(Float(point.x), Float(point.y), 0))
+        let far = view.unprojectPoint(SCNVector3(Float(point.x), Float(point.y), 1))
+        let origin = SIMD3<Float>(near.x, near.y, near.z)
+        return (origin, simd_normalize(SIMD3<Float>(far.x, far.y, far.z) - origin))
     }
 
     /// A trena e o encaixe usam qualquer superfície; as outras ferramentas, sempre o chão.
@@ -738,18 +829,29 @@ final class ARMeasureController: NSObject, ObservableObject {
             guard tool == .none, aligning == nil else { return }
             let shift = gesture.translation(in: view)
             let start = CGPoint(x: location.x - shift.x, y: location.y - shift.y)
+            if let handle = handle(at: start), beginResize(handle, at: start) { return }
             guard let index = item(at: start) else { return }
             if selected != index { select(index) }
             guard let p = floorPoint(at: start, height: Float(plan.items[index].base)), beginMoving() else { return }
             let grabbed = alignment.toPlan(p), center = moving?.item.center ?? .zero
             dragOffset = CGPoint(x: center.x - grabbed.x, y: center.y - grabbed.y)
         case .changed:
+            if resizing != nil { return resize(at: location) }
             guard let dragOffset, let item = moving?.item,
                   let p = floorPoint(at: location, height: Float(item.base)) else { return }
             let target = alignment.toPlan(p)
             moving?.item.center = CGPoint(x: target.x + dragOffset.x, y: target.y + dragOffset.y)
             showMoving()
         case .ended, .cancelled, .failed:
+            if resizing != nil {
+                resizing = nil
+                live.text = nil
+                if !knowsResize {
+                    knowsResize = true
+                    UserDefaults.standard.set(true, forKey: "arKnowsResize")
+                }
+                return endMoving()
+            }
             guard dragOffset != nil else { return }
             dragOffset = nil
             endMoving()
@@ -761,7 +863,7 @@ final class ARMeasureController: NSObject, ObservableObject {
     @objc private func rotated(_ gesture: UIRotationGestureRecognizer) {
         switch gesture.state {
         case .began, .changed:
-            guard tool == .none, aligning == nil, selected != nil else { return }
+            guard tool == .none, aligning == nil, selected != nil, resizing == nil else { return }
             turn(by: Double(gesture.rotation) * 180 / .pi)
         case .ended, .cancelled, .failed:
             guard turnBase != nil else { return }
@@ -781,6 +883,11 @@ final class ARMeasureController: NSObject, ObservableObject {
         let eye = SIMD3(camera.transform.columns.3.x, camera.transform.columns.3.y, camera.transform.columns.3.z)
         for root in [planNode, tapeNode, draftNode] where !root.isHidden {
             root.enumerateChildNodes { node, _ in
+                if node.name == ARNodes.handleName {
+                    let size = min(max(simd_distance(eye, node.simdWorldPosition) * 0.016, 0.006), 0.08)
+                    node.simdScale = SIMD3(repeating: size)
+                    return
+                }
                 guard node.name == ARNodes.labelName else { return }
                 let size = min(max(simd_distance(eye, node.simdWorldPosition) * 0.028, 0.012), 0.16)
                 node.simdScale = SIMD3(repeating: size)

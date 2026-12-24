@@ -6,6 +6,7 @@ import simd
 @MainActor
 enum ARNodes {
     static let labelName = "medida"
+    static let handleName = "alca"
     static let white = flat(.white)
     static let orange = flat(UIColor(red: 1, green: 0.62, blue: 0.2, alpha: 1))
     static let blue = flat(UIColor(red: 0.40, green: 0.70, blue: 1.00, alpha: 1))
@@ -17,6 +18,16 @@ enum ARNodes {
         m.colorBufferWriteMask = []
         return m
     }()
+
+    private static let handleRing = overlay(.white)
+    private static let handleCore = overlay(UIColor(red: 1, green: 0.55, blue: 0.1, alpha: 1))
+
+    /// Sempre visível, mesmo atrás do móvel.
+    private static func overlay(_ color: UIColor) -> SCNMaterial {
+        let m = flat(color, depth: false)
+        m.readsFromDepthBuffer = false
+        return m
+    }
 
     private static func flat(_ color: UIColor, depth: Bool = true) -> SCNMaterial {
         let m = SCNMaterial()
@@ -214,6 +225,9 @@ enum ARNodes {
         hitNode.simdPosition.y = size.y / 2
         node.addChildNode(hitNode)
 
+        if selected {
+            for handle in ResizeHandle.allCases { node.addChildNode(handleNode(at: handle.local(size))) }
+        }
         if selected || dimensions {
             let x = size.x / 2, z = size.z / 2, gap: Float = 0.05
             node.addChildNode(dimension(SIMD3(-x, 0.005, z + gap), SIMD3(x, 0.005, z + gap), edge))
@@ -243,6 +257,20 @@ enum ARNodes {
             geometry.materials = [material]
             return SCNNode(geometry: geometry)
         }
+    }
+
+    /// Bolinha de puxar. O tamanho na tela é mantido a cada quadro, como nas etiquetas.
+    private static func handleNode(at p: SIMD3<Float>) -> SCNNode {
+        let node = SCNNode()
+        node.name = handleName
+        node.simdPosition = p
+        node.simdScale = SIMD3(repeating: 0.02)
+        let ring = dot(.zero, radius: 1, handleRing), core = dot(.zero, radius: 0.68, handleCore)
+        ring.renderingOrder = 90
+        core.renderingOrder = 91
+        node.addChildNode(ring)
+        node.addChildNode(core)
+        return node
     }
 
     /// Caixa em marcação, refeita enquanto a mira anda: só peças reaproveitadas, sem criar malha.
@@ -313,5 +341,46 @@ enum ARNodes {
             if y0 > 0.01 { node.addChildNode(line(p(a, y0), p(b, y0), white)) }
         }
         return node
+    }
+}
+
+/// Lados do móvel que dá para puxar. O lado oposto fica parado.
+enum ResizeHandle: CaseIterable {
+    case left, right, back, front, top
+
+    /// Sentido em que puxar aumenta o móvel, no sistema dele (x = largura, y = altura, z = profundidade).
+    var direction: SIMD3<Float> {
+        switch self {
+        case .left: return SIMD3(-1, 0, 0)
+        case .right: return SIMD3(1, 0, 0)
+        case .back: return SIMD3(0, 0, -1)
+        case .front: return SIMD3(0, 0, 1)
+        case .top: return SIMD3(0, 1, 0)
+        }
+    }
+
+    /// Posição da bolinha a partir do centro da base.
+    func local(_ size: SIMD3<Float>) -> SIMD3<Float> {
+        self == .top ? SIMD3(0, size.y, 0) : direction * size / 2 + SIMD3(0, size.y / 2, 0)
+    }
+
+    /// Móvel com este lado puxado `amount` metros.
+    func resized(_ item: DrawnPlan.Item, by amount: Double) -> DrawnPlan.Item {
+        var result = item
+        func size(_ value: Double, least: Double) -> Double {
+            // Centímetros inteiros: é a precisão que o AR consegue dar.
+            min(max(((value + amount) * 100).rounded() / 100, least), 10)
+        }
+        switch self {
+        case .left, .right:
+            result.width = size(item.width, least: 0.05)
+            result.center = item.point(Double(direction.x) * (result.width - item.width) / 2, 0)
+        case .back, .front:
+            result.depth = size(item.depth, least: 0.05)
+            result.center = item.point(0, Double(direction.z) * (result.depth - item.depth) / 2)
+        case .top:
+            result.height = size(item.height, least: 0.01)
+        }
+        return result
     }
 }

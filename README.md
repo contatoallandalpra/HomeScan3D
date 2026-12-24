@@ -3,6 +3,11 @@
 App pessoal para escanear a casa em 3D com o LiDAR do iPhone (RoomPlan, iOS 17+).
 Compila no GitHub Actions e instala pelo Windows com o Sideloadly. Não precisa de Mac.
 
+## Novidades da versão 1.5
+
+- Na aba **Medir em AR**, puxe as bolinhas laranja do móvel selecionado para mudar largura, profundidade e altura. O lado oposto fica parado, e o lado puxado encosta na parede ou no móvel vizinho.
+- Giro com régua, 90° e Alinhar; medidas do móvel antes de colocar; caixa que vira mesa ou armário.
+
 ## Novidades da versão 1.4
 
 - Aba **Medir em AR**: trena, caixas com altura, paredes marcadas no chão e móveis translúcidos em tamanho real, com medidas e a distância livre até a parede ou o móvel mais próximo.
