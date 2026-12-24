@@ -177,11 +177,15 @@ enum ARNodes {
         let size = SIMD3<Float>(Float(max(item.width, 0.02)), Float(max(item.height, 0.01)), Float(max(item.depth, 0.02)))
         let flatArea = item.height < 0.03
         let edge = selected ? orange : white
+        var body = Mesh(), edges = Mesh()
         for part in parts(item) {
             let lo = SIMD3((part.x.lowerBound - 0.5) * size.x, part.y.lowerBound * size.y, (part.z.lowerBound - 0.5) * size.z)
             let hi = SIMD3((part.x.upperBound - 0.5) * size.x, part.y.upperBound * size.y, (part.z.upperBound - 0.5) * size.z)
-            addBox(lo, hi, fill: flatArea ? areaFill : fill, edge: edge, flat: flatArea, to: node)
+            body.add(lo, hi)
+            addEdges(lo, hi, flat: flatArea, to: &edges)
         }
+        node.addChildNode(body.node(flatArea ? areaFill : fill))
+        node.addChildNode(edges.node(edge))
         let hit = SCNBox(width: CGFloat(size.x), height: CGFloat(max(size.y, 0.03)), length: CGFloat(size.z), chamferRadius: 0)
         hit.materials = [touch]
         let hitNode = SCNNode(geometry: hit)
@@ -197,24 +201,41 @@ enum ARNodes {
         return node
     }
 
-    private static func addBox(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>, fill: SCNMaterial, edge: SCNMaterial,
-                               flat: Bool, to node: SCNNode) {
-        let s = hi - lo
-        let box = SCNBox(width: CGFloat(max(s.x, 0.002)), height: CGFloat(max(s.y, 0.002)),
-                         length: CGFloat(max(s.z, 0.002)), chamferRadius: 0)
-        box.materials = [fill]
-        let body = SCNNode(geometry: box)
-        body.simdPosition = (lo + hi) / 2
-        node.addChildNode(body)
+    /// Junta muitos blocos numa malha só: um móvel vira um único desenho, mesmo com dezenas de arestas.
+    private struct Mesh {
+        private var vertices: [SCNVector3] = []
+        private var faces: [Int32] = []
 
-        let w: Float = min(0.006, max(0.002, min(s.x, s.z) * 0.1)) * (flat ? 2 : 1)
+        mutating func add(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>) {
+            let first = Int32(vertices.count)
+            for i in 0..<8 {
+                vertices.append(SCNVector3(i & 1 == 0 ? lo.x : hi.x, i & 2 == 0 ? lo.y : hi.y, i & 4 == 0 ? lo.z : hi.z))
+            }
+            let quads: [[Int32]] = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]]
+            for q in quads { faces += [q[0], q[1], q[2], q[0], q[2], q[3]].map { first + $0 } }
+        }
+
+        func node(_ material: SCNMaterial) -> SCNNode {
+            let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices)],
+                                       elements: [SCNGeometryElement(indices: faces, primitiveType: .triangles)])
+            geometry.materials = [material]
+            return SCNNode(geometry: geometry)
+        }
+    }
+
+    private static func addEdges(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>, flat: Bool, to mesh: inout Mesh) {
+        let s = hi - lo
+        let r: Float = min(0.003, max(0.001, min(s.x, s.z) * 0.05)) * (flat ? 2 : 1)
+        func edge(_ a: SIMD3<Float>, _ b: SIMD3<Float>) {
+            mesh.add(simd_min(a, b) - SIMD3(repeating: r), simd_max(a, b) + SIMD3(repeating: r))
+        }
         let base = [SIMD2(lo.x, lo.z), SIMD2(hi.x, lo.z), SIMD2(hi.x, hi.z), SIMD2(lo.x, hi.z)]
         for i in 0..<4 {
             let a = base[i], b = base[(i + 1) % 4]
-            node.addChildNode(line(SIMD3(a.x, hi.y, a.y), SIMD3(b.x, hi.y, b.y), width: w, edge))
+            edge(SIMD3(a.x, hi.y, a.y), SIMD3(b.x, hi.y, b.y))
             if flat { continue }
-            node.addChildNode(line(SIMD3(a.x, lo.y, a.y), SIMD3(b.x, lo.y, b.y), width: w, edge))
-            node.addChildNode(line(SIMD3(a.x, lo.y, a.y), SIMD3(a.x, hi.y, a.y), width: w, edge))
+            edge(SIMD3(a.x, lo.y, a.y), SIMD3(b.x, lo.y, b.y))
+            edge(SIMD3(a.x, lo.y, a.y), SIMD3(a.x, hi.y, a.y))
         }
     }
 

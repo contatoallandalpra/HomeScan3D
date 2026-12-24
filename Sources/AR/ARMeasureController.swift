@@ -44,6 +44,8 @@ final class ARMeasureController: NSObject, ObservableObject {
     private let planNode = SCNNode()
     private let tapeNode = SCNNode()
     private let draftNode = SCNNode()
+    private var wallsNode = SCNNode()
+    private var wallsDrawn: DrawnPlan?
 
     private var alignment = PlanAlignment()
     private var lastWall: (planA: CGPoint, planB: CGPoint, worldA: CGPoint, worldB: CGPoint)?
@@ -428,6 +430,7 @@ final class ARMeasureController: NSObject, ObservableObject {
         undoStack.append(before)
         if undoStack.count > 60 { undoStack.removeFirst() }
         canUndo = true
+        canFlip = false
         rebuild()
         onChange?(plan)
     }
@@ -448,7 +451,14 @@ final class ARMeasureController: NSObject, ObservableObject {
         clear(planNode)
         planNode.simdPosition = SIMD3(Float(alignment.tx), floorY ?? 0, Float(alignment.tz))
         planNode.simdOrientation = alignment.orientation
-        if showWalls { planNode.addChildNode(ARNodes.walls(plan)) }
+        if showWalls {
+            // As paredes quase nunca mudam; refazê-las a cada arraste de móvel custaria caro.
+            if wallsDrawn?.walls != plan.walls || wallsDrawn?.insets != plan.insets {
+                wallsDrawn = plan
+                wallsNode = ARNodes.walls(plan)
+            }
+            planNode.addChildNode(wallsNode)
+        }
         for (i, item) in plan.items.enumerated() {
             planNode.addChildNode(ARNodes.furniture(item, name: "item:\(i)", selected: i == selected,
                                                     dimensions: showDimensions))

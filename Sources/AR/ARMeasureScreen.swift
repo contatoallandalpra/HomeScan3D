@@ -31,6 +31,17 @@ struct ARMeasureScreen: View {
     @State private var confirmDiscard = false
     @State private var confirmRestart = false
     @State private var loading = false
+    /// O que estava gravado na última vez que a planta daqui e a do projeto eram iguais.
+    @State private var synced: Stored?
+
+    private struct Stored: Equatable {
+        var drawn: DrawnPlan?
+        var edits: PlanEdits
+    }
+
+    private func stored(_ target: Project) -> Stored {
+        Stored(drawn: store.drawnPlan(for: target.id), edits: store.edits(for: target.id))
+    }
 
     var body: some View {
         ZStack {
@@ -373,6 +384,7 @@ struct ARMeasureScreen: View {
                 return
             }
             project = target
+            synced = stored(target)
             ar.open(plan)
         }
     }
@@ -399,12 +411,14 @@ struct ARMeasureScreen: View {
         store.setDrawnPlan(plan, for: project.id)
         // Os ajustes do editor 2D já foram incorporados à planta.
         store.setEdits(PlanEdits(), for: project.id)
+        synced = stored(project)
     }
 
     private func saveNew() {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let created = store.createManualProject(name: trimmed.isEmpty ? "Medição em AR" : trimmed, plan: ar.plan)
         project = .manual(created.id)
+        synced = stored(.manual(created.id))
     }
 
     private func startAligning() {
@@ -424,13 +438,17 @@ struct ARMeasureScreen: View {
         ar.start()
         // Traz o que mudou no editor 2D enquanto a aba estava fechada.
         guard let current = project else { return }
+        guard exists(current) else {
+            project = nil
+            ar.openFree()
+            return
+        }
+        let now = stored(current)
+        guard now != synced else { return }
         Task {
-            if let plan = await plan(for: current) {
-                if project == current { ar.refresh(plan) }
-            } else if !exists(current) {
-                project = nil
-                ar.openFree()
-            }
+            guard let plan = await plan(for: current), project == current, stored(current) == now else { return }
+            synced = now
+            ar.refresh(plan)
         }
     }
 
