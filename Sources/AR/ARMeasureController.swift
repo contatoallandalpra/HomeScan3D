@@ -587,7 +587,7 @@ final class ARMeasureController: NSObject, ObservableObject {
 
     /// Quanto o dedo andou ao longo da linha: o ponto dela mais próximo do raio que sai do toque.
     private func position(along axis: SIMD3<Float>, from origin: SIMD3<Float>, at point: CGPoint) -> Float? {
-        guard let ray = ray(at: point) else { return nil }
+        guard let ray = self.ray(at: point) else { return nil }
         let w = origin - ray.origin
         let b = simd_dot(axis, ray.direction)
         let spread = 1 - b * b
@@ -760,7 +760,7 @@ final class ARMeasureController: NSObject, ObservableObject {
 
     /// Onde o toque encontra o plano do chão (ou da base do móvel), mesmo com objetos na frente.
     private func floorPoint(at point: CGPoint, height: Float) -> CGPoint? {
-        guard let floorY, let (origin, direction) = ray(at: point) else { return nil }
+        guard let floorY, let (origin, direction) = self.ray(at: point) else { return nil }
         let y = floorY + height
         guard abs(direction.y) > 0.02 else { return nil }
         let t = (y - origin.y) / direction.y
@@ -829,7 +829,7 @@ final class ARMeasureController: NSObject, ObservableObject {
             guard tool == .none, aligning == nil else { return }
             let shift = gesture.translation(in: view)
             let start = CGPoint(x: location.x - shift.x, y: location.y - shift.y)
-            if let handle = handle(at: start), beginResize(handle, at: start) { return }
+            if let handle = self.handle(at: start), beginResize(handle, at: start) { return }
             guard let index = item(at: start) else { return }
             if selected != index { select(index) }
             guard let p = floorPoint(at: start, height: Float(plan.items[index].base)), beginMoving() else { return }
