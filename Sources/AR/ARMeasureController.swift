@@ -3,6 +3,16 @@ import Combine
 import SceneKit
 import simd
 
+/// O que muda muitas vezes por segundo. Fica separado para redesenhar só a etiqueta e o
+/// controle de giro, e não a tela inteira.
+@MainActor
+final class ARLiveInfo: ObservableObject {
+    @Published fileprivate(set) var text: String?
+    /// Graus em relação à parede de referência (0 = paralelo a ela).
+    @Published fileprivate(set) var degrees: Double = 0
+    @Published fileprivate(set) var snapped = false
+}
+
 /// Câmera, medições e móveis da aba "Medir em AR".
 /// Tudo é guardado como `DrawnPlan`, o mesmo modelo do editor 2D e do 3D;
 /// `alignment` diz onde essa planta está no cômodo real.
@@ -29,7 +39,6 @@ final class ARMeasureController: NSObject, ObservableObject {
     @Published private(set) var canUndo = false
     /// O centro da tela está apontando para um lugar que dá para marcar.
     @Published private(set) var aimReady = false
-    @Published private(set) var readout: String?
     @Published private(set) var status: String?
     @Published private(set) var relocalizing = false
     @Published private(set) var hasTapes = false
@@ -40,6 +49,7 @@ final class ARMeasureController: NSObject, ObservableObject {
     /// Chamado a cada alteração concluída, para gravar no projeto aberto.
     var onChange: ((DrawnPlan) -> Void)?
 
+    let live = ARLiveInfo()
     let view = ARSCNView(frame: .zero)
     private let planNode = SCNNode()
     private let tapeNode = SCNNode()
@@ -60,15 +70,30 @@ final class ARMeasureController: NSObject, ObservableObject {
     private var worldMap: ARWorldMap?
     private var runToken = 0
 
-    private var dragStart: DrawnPlan?
-    private var dragOffset = CGPoint.zero
-    private var turnStart: (plan: DrawnPlan, angle: Double)?
+    /// Móvel sendo arrastado ou girado. A planta só muda quando os dedos soltam.
+    private var moving: (index: Int, item: DrawnPlan.Item)?
+    private var dragOffset: CGPoint?
+    private var turnBase: Double?
+    private var itemNodes: [SCNNode] = []
+    private let gapsNode = SCNNode()
+    private let haptic = UIImpactFeedbackGenerator(style: .light)
+
+    /// Paredes que o ARKit enxerga: direção no mundo e tamanho.
+    private var realWalls: [UUID: (angle: Double, area: Float)] = [:]
+
+    /// Textos da prévia, trocados no máximo umas 12 vezes por segundo (cada texto novo vira uma imagem).
+    private var heldTexts: [String] = []
+    private var textTime: TimeInterval = 0
+    private var draftKey: [Float] = []
+    private var textPending = false
 
     override init() {
         super.init()
         view.scene = SCNScene()
         view.autoenablesDefaultLighting = false
         view.automaticallyUpdatesLighting = false
+        view.preferredFramesPerSecond = 60
+        view.antialiasingMode = .multisampling2X
         view.session.delegate = self
         for node in [planNode, tapeNode, draftNode] { view.scene.rootNode.addChildNode(node) }
         planNode.isHidden = true
@@ -77,7 +102,10 @@ final class ARMeasureController: NSObject, ObservableObject {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned))
         pan.maximumNumberOfTouches = 1
         view.addGestureRecognizer(pan)
-        view.addGestureRecognizer(UIRotationGestureRecognizer(target: self, action: #selector(rotated)))
+        pan.delegate = self
+        let turn = UIRotationGestureRecognizer(target: self, action: #selector(rotated))
+        turn.delegate = self
+        view.addGestureRecognizer(turn)
     }
 
     // MARK: - Sessão
@@ -138,6 +166,7 @@ final class ARMeasureController: NSObject, ObservableObject {
         configuration.initialWorldMap = map
         floorArea = 0
         if map == nil { floorY = nil }
+        realWalls = [:]
         view.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
     }
 
@@ -209,7 +238,7 @@ final class ARMeasureController: NSObject, ObservableObject {
         canFlip = true
         if abs(measured - step.length) > max(0.1, step.length * 0.05) {
             notice = "A parede mede \(PlanFormat.meters(measured)) aqui e \(PlanFormat.meters(step.length)) na planta. "
-                + "Confira se é a parede certa e se os cantos foram marcados no rodapé."
+                + "Confira se é a parede certa e se a mira estava bem na quina."
         }
         rebuild()
     }
@@ -248,7 +277,7 @@ final class ARMeasureController: NSObject, ObservableObject {
     /// Botão central: marca o ponto mirado.
     func mark() {
         if aligning != nil {
-            if let p = floorAim { markCorner(p) }
+            if let aim { markCorner(CGPoint(x: Double(aim.x), y: Double(aim.z))) }
             return
         }
         if tool == .box, draft.count == 3 { return finishBox(height: aimedHeight()) }
@@ -340,7 +369,9 @@ final class ARMeasureController: NSObject, ObservableObject {
     func resetDraft() {
         draft = []
         clear(draftNode)
-        readout = nil
+        draftKey = []
+        heldTexts = []
+        if live.text != nil { live.text = nil }
     }
 
     func clearTapes() {
@@ -363,22 +394,22 @@ final class ARMeasureController: NSObject, ObservableObject {
     }
 
     /// Coloca o móvel no ponto mirado, de frente para quem está segurando o iPhone.
-    func add(_ category: String) {
+    func add(_ category: String, width: Double, depth: Double, height: Double, elevation: Double?) {
         guard let p = floorAim, let camera = view.pointOfView else {
             notice = "Aponte o centro da tela para o chão antes de colocar o móvel."
             return
         }
-        let size = PlanCatalog.defaultSize(category)
         let front = camera.simdWorldFront
         // O fundo do móvel (-y na planta) aponta para longe da câmera.
-        let world = atan2(Double(front.x), -Double(front.z))
+        // Se houver uma parede por perto, já entra alinhado com ela.
+        let facing = atan2(Double(front.x), -Double(front.z)) - alignment.angle
+        let angle = squared(facing, to: references(excluding: nil))
         tool = .none
         resetDraft()
         edit { plan in
             plan.items.append(DrawnPlan.Item(category: category, center: alignment.toPlan(p),
-                                             width: size.width, depth: size.depth, height: size.height,
-                                             angle: world - alignment.angle,
-                                             elevation: category == "television" ? 1.0 : nil))
+                                             width: width, depth: depth, height: height,
+                                             angle: angle, elevation: elevation))
         }
         select(plan.items.count - 1)
     }
@@ -401,18 +432,90 @@ final class ARMeasureController: NSObject, ObservableObject {
         edit { $0.items[index] = item }
     }
 
-    /// Giro pelo controle deslizante, em graus. Só grava quando o dedo solta.
-    func turnSelected(to degrees: Double) {
-        guard let index = selected, plan.items.indices.contains(index) else { return }
-        if turnStart == nil { turnStart = (plan, plan.items[index].angle) }
-        plan.items[index].angle = degrees * .pi / 180
-        rebuild()
+    // MARK: - Giro
+
+    /// Direções com que vale a pena alinhar, da mais para a menos confiável (na planta).
+    private func references(excluding index: Int?) -> [Double] {
+        let planned = plan.walls.filter { $0.length > 0.3 }.sorted { $0.length > $1.length }
+            .map { atan2(Double($0.b.y - $0.a.y), Double($0.b.x - $0.a.x)) }
+        let seen = realWalls.values.filter { $0.area > 0.3 }.sorted { $0.area > $1.area }.map { $0.angle - alignment.angle }
+        let others = plan.items.enumerated().filter { $0.offset != index }.map(\.element.angle)
+        return planned + seen + others
+    }
+
+    /// Ângulo reto mais próximo de `angle` em relação à referência.
+    private func rightAngle(near angle: Double, to reference: Double) -> Double {
+        reference + ((angle - reference) / (.pi / 2)).rounded() * (.pi / 2)
+    }
+
+    private func squared(_ angle: Double, to references: [Double]) -> Double {
+        references.first.map { rightAngle(near: angle, to: $0) } ?? angle
+    }
+
+    /// Ímã: perto de um alinhamento (4°), gruda nele.
+    private func magnet(_ angle: Double, excluding index: Int) -> Double {
+        let near = references(excluding: index).map { rightAngle(near: angle, to: $0) }
+            .min { abs($0 - angle) < abs($1 - angle) }
+        guard let near, abs(near - angle) < 4 * .pi / 180 else { return angle }
+        return near
+    }
+
+    private func showAngle(of item: DrawnPlan.Item) {
+        let reference = references(excluding: selected).first ?? 0
+        var degrees = (item.angle - reference) * 180 / .pi
+        degrees -= (degrees / 360).rounded() * 360
+        let straight = abs(degrees / 90 - (degrees / 90).rounded()) * 90 < 0.05
+        if abs(live.degrees - degrees) > 0.01 { live.degrees = degrees }
+        if live.snapped != straight { live.snapped = straight }
+    }
+
+    private func beginMoving() -> Bool {
+        if moving != nil { return true }
+        guard let index = selected, plan.items.indices.contains(index) else { return false }
+        moving = (index, plan.items[index])
+        return true
+    }
+
+    /// Grava quando nenhum dedo está mais arrastando nem girando.
+    private func endMoving() {
+        guard dragOffset == nil, turnBase == nil, let moved = moving else { return }
+        moving = nil
+        guard plan.items.indices.contains(moved.index), plan.items[moved.index] != moved.item else { return }
+        edit { $0.items[moved.index] = moved.item }
+    }
+
+    /// Gira o móvel selecionado, em graus a partir de onde estava quando o gesto começou.
+    func turn(by degrees: Double) {
+        guard beginMoving(), let current = moving else { return }
+        let base = turnBase ?? current.item.angle
+        turnBase = base
+        let before = live.snapped
+        moving?.item.angle = magnet(base + degrees * .pi / 180, excluding: current.index)
+        showMoving()
+        if live.snapped && !before { haptic.impactOccurred() }
     }
 
     func endTurn() {
-        guard let start = turnStart else { return }
-        turnStart = nil
-        commit(from: start.plan)
+        turnBase = nil
+        endMoving()
+    }
+
+    func turnQuarter() {
+        guard var item = selectedItem else { return }
+        item.angle += .pi / 2
+        updateSelected(item)
+    }
+
+    /// Endireita em relação à parede mais longa.
+    func straighten() {
+        guard var item = selectedItem else { return }
+        let walls = references(excluding: selected)
+        guard !walls.isEmpty else {
+            notice = "Ainda não vi nenhuma parede. Aponte para uma por um instante e tente de novo."
+            return
+        }
+        item.angle = squared(item.angle, to: walls)
+        updateSelected(item)
     }
 
     // MARK: - Alterações
@@ -448,6 +551,9 @@ final class ARMeasureController: NSObject, ObservableObject {
     // MARK: - Desenho
 
     private func rebuild() {
+        moving = nil
+        dragOffset = nil
+        turnBase = nil
         clear(planNode)
         planNode.simdPosition = SIMD3(Float(alignment.tx), floorY ?? 0, Float(alignment.tz))
         planNode.simdOrientation = alignment.orientation
@@ -459,18 +565,37 @@ final class ARMeasureController: NSObject, ObservableObject {
             }
             planNode.addChildNode(wallsNode)
         }
-        for (i, item) in plan.items.enumerated() {
-            planNode.addChildNode(ARNodes.furniture(item, name: "item:\(i)", selected: i == selected,
-                                                    dimensions: showDimensions))
+        itemNodes = plan.items.enumerated().map { i, item in
+            ARNodes.furniture(item, name: "item:\(i)", selected: i == selected, dimensions: showDimensions)
         }
-        if let selected, plan.items.indices.contains(selected) {
-            let y = Float(plan.items[selected].base) + 0.01
-            for gap in Clearance.around(selected, in: plan) {
-                planNode.addChildNode(ARNodes.dimension(SIMD3(Float(gap.from.x), y, Float(gap.from.y)),
-                                                        SIMD3(Float(gap.to.x), y, Float(gap.to.y)), ARNodes.blue))
-            }
-        }
+        itemNodes.forEach(planNode.addChildNode)
+        planNode.addChildNode(gapsNode)
+        updateGaps(in: plan)
+        if let item = selectedItem { showAngle(of: item) }
         updateVisibility()
+    }
+
+    /// Distâncias livres em volta do móvel selecionado.
+    private func updateGaps(in plan: DrawnPlan) {
+        clear(gapsNode)
+        guard let selected, plan.items.indices.contains(selected) else { return }
+        let y = Float(plan.items[selected].base) + 0.01
+        for gap in Clearance.around(selected, in: plan) {
+            gapsNode.addChildNode(ARNodes.dimension(SIMD3(Float(gap.from.x), y, Float(gap.from.y)),
+                                                    SIMD3(Float(gap.to.x), y, Float(gap.to.y)), ARNodes.blue))
+        }
+    }
+
+    /// Mostra o móvel no lugar novo sem refazer a cena.
+    private func showMoving() {
+        guard let moving, itemNodes.indices.contains(moving.index) else { return }
+        let node = itemNodes[moving.index], item = moving.item
+        node.simdPosition = SIMD3(Float(item.center.x), Float(item.base), Float(item.center.y))
+        node.simdOrientation = simd_quatf(angle: Float(-item.angle), axis: SIMD3(0, 1, 0))
+        var preview = plan
+        preview.items[moving.index] = item
+        updateGaps(in: preview)
+        showAngle(of: item)
     }
 
     private func updateVisibility() {
@@ -479,17 +604,41 @@ final class ARMeasureController: NSObject, ObservableObject {
     }
 
     /// Prévia da medição, refeita a cada quadro com o ponto mirado.
-    private func updateDraft() {
+    private func updateDraft(at time: TimeInterval) {
+        // Mira parada: nada a refazer.
+        let height = tool == .box && draft.count == 3 ? aimedHeight() : 0
+        let target: SIMD3<Float> = aim ?? SIMD3(repeating: 1000)
+        let floor: Float = floorY ?? 1000
+        var key: [Float] = [target.x, target.y, target.z, height, floor].map { ($0 * 500).rounded() }
+        key.append(Float(draft.count))
+        if let aligning { key.append(aligning.firstCorner == nil ? 1 : 2) }
+        let fresh = time - textTime > 0.08
+        guard key != draftKey || (fresh && textPending) else { return }
+        draftKey = key
+        textPending = !fresh
+        if fresh { textTime = time }
+        func held(_ i: Int, _ value: Double) -> String {
+            if i >= heldTexts.count { heldTexts.append(PlanFormat.meters(value)) }
+            else if fresh { heldTexts[i] = PlanFormat.meters(value) }
+            return heldTexts[i]
+        }
+
         clear(draftNode)
         var text: String?
         if let step = aligning {
-            if let first = step.firstCorner, let floorY {
-                let a = SIMD3(Float(first.x), floorY, Float(first.y))
-                draftNode.addChildNode(ARNodes.dot(a, ARNodes.orange))
-                if let p = floorAim {
-                    let b = SIMD3(Float(p.x), floorY, Float(p.y))
-                    draftNode.addChildNode(ARNodes.dimension(a, b, ARNodes.orange))
-                    text = PlanFormat.meters(Double(simd_distance(a, b)))
+            // Linhas verticais: dá para ver se cada uma cai mesmo sobre a quina, do chão ao teto.
+            let wallHeight = Float(plan.walls.map(\.height).max() ?? 2.6)
+            func pole(_ x: Float, _ z: Float, from y: Float) {
+                draftNode.addChildNode(ARNodes.line(SIMD3(x, y, z), SIMD3(x, y + wallHeight, z), width: 0.01, ARNodes.orange))
+            }
+            if let floorY, let first = step.firstCorner { pole(Float(first.x), Float(first.y), from: floorY) }
+            if let aim {
+                draftNode.addChildNode(ARNodes.dot(aim, ARNodes.orange))
+                if let floorY { pole(aim.x, aim.z, from: floorY) }
+                if let first = step.firstCorner {
+                    let a = SIMD3(Float(first.x), aim.y, Float(first.y))
+                    text = held(0, Double(simd_distance(a, aim)))
+                    draftNode.addChildNode(ARNodes.dimension(a, aim, ARNodes.orange, text: text))
                 }
             }
         } else if let last = draft.last {
@@ -497,18 +646,19 @@ final class ARMeasureController: NSObject, ObservableObject {
             if tool == .box, draft.count >= 2 {
                 let points = draft.count == 2 ? draft + [aim].compactMap { $0 } : draft
                 if var item = rectangle(points), let floorY {
-                    if draft.count == 3 { item.height = max(Double(aimedHeight()), 0.01) }
-                    let node = ARNodes.furniture(item, name: "previa", selected: true, dimensions: true)
+                    if draft.count == 3 { item.height = max(Double(height), 0.01) }
+                    let texts = [held(0, item.width), held(1, item.depth), held(2, item.height)]
+                    let node = ARNodes.preview(item, texts: texts)
                     node.simdPosition.y += floorY
                     draftNode.addChildNode(node)
-                    text = Self.sizeText(item)
+                    text = texts.prefix(item.height < 0.03 ? 2 : 3).joined(separator: " × ")
                 }
             } else if let aim {
-                draftNode.addChildNode(ARNodes.dimension(last, aim, ARNodes.orange))
-                text = PlanFormat.meters(Double(simd_distance(last, aim)))
+                text = held(0, Double(simd_distance(last, aim)))
+                draftNode.addChildNode(ARNodes.dimension(last, aim, ARNodes.orange, text: text))
             }
         }
-        if readout != text { readout = text }
+        if live.text != text { live.text = text }
     }
 
     static func sizeText(_ item: DrawnPlan.Item) -> String {
@@ -537,9 +687,10 @@ final class ARMeasureController: NSObject, ObservableObject {
         return CGPoint(x: Double(hit.x), y: Double(hit.z))
     }
 
-    /// A trena mede em qualquer superfície; as outras ferramentas, sempre no chão.
+    /// A trena e o encaixe usam qualquer superfície; as outras ferramentas, sempre o chão.
+    /// No encaixe só importa a posição vista de cima, então o canto pode ser mirado acima dos móveis.
     private func updateAim() {
-        if tool == .tape, aligning == nil {
+        if tool == .tape || aligning != nil {
             let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
             aim = nil
             for target in [ARRaycastQuery.Target.existingPlaneGeometry, .estimatedPlane] {
@@ -589,20 +740,19 @@ final class ARMeasureController: NSObject, ObservableObject {
             let start = CGPoint(x: location.x - shift.x, y: location.y - shift.y)
             guard let index = item(at: start) else { return }
             if selected != index { select(index) }
-            guard let p = floorPoint(at: start, height: Float(plan.items[index].base)) else { return }
-            let grabbed = alignment.toPlan(p), center = plan.items[index].center
+            guard let p = floorPoint(at: start, height: Float(plan.items[index].base)), beginMoving() else { return }
+            let grabbed = alignment.toPlan(p), center = moving?.item.center ?? .zero
             dragOffset = CGPoint(x: center.x - grabbed.x, y: center.y - grabbed.y)
-            dragStart = plan
         case .changed:
-            guard dragStart != nil, let index = selected, plan.items.indices.contains(index),
-                  let p = floorPoint(at: location, height: Float(plan.items[index].base)) else { return }
+            guard let dragOffset, let item = moving?.item,
+                  let p = floorPoint(at: location, height: Float(item.base)) else { return }
             let target = alignment.toPlan(p)
-            plan.items[index].center = CGPoint(x: target.x + dragOffset.x, y: target.y + dragOffset.y)
-            rebuild()
+            moving?.item.center = CGPoint(x: target.x + dragOffset.x, y: target.y + dragOffset.y)
+            showMoving()
         case .ended, .cancelled, .failed:
-            guard let before = dragStart else { return }
-            dragStart = nil
-            commit(from: before)
+            guard dragOffset != nil else { return }
+            dragOffset = nil
+            endMoving()
         default:
             break
         }
@@ -610,14 +760,11 @@ final class ARMeasureController: NSObject, ObservableObject {
 
     @objc private func rotated(_ gesture: UIRotationGestureRecognizer) {
         switch gesture.state {
-        case .began:
-            guard tool == .none, aligning == nil, dragStart == nil, let item = selectedItem else { return }
-            turnStart = (plan, item.angle)
-        case .changed:
-            guard let start = turnStart, let index = selected, plan.items.indices.contains(index) else { return }
-            plan.items[index].angle = start.angle + Double(gesture.rotation)
-            rebuild()
+        case .began, .changed:
+            guard tool == .none, aligning == nil, selected != nil else { return }
+            turn(by: Double(gesture.rotation) * 180 / .pi)
         case .ended, .cancelled, .failed:
+            guard turnBase != nil else { return }
             endTurn()
         default:
             break
@@ -626,10 +773,10 @@ final class ARMeasureController: NSObject, ObservableObject {
 
     // MARK: - Quadros
 
-    private func frameUpdated(_ camera: ARCamera) {
+    private func frameUpdated(_ camera: ARCamera, at time: TimeInterval) {
         updateTracking(camera.trackingState)
         updateAim()
-        updateDraft()
+        updateDraft(at: time)
         // Etiquetas com tamanho quase constante na tela.
         let eye = SIMD3(camera.transform.columns.3.x, camera.transform.columns.3.y, camera.transform.columns.3.z)
         for root in [planNode, tapeNode, draftNode] where !root.isHidden {
@@ -669,6 +816,11 @@ final class ARMeasureController: NSObject, ObservableObject {
 
     /// O chão é o maior plano classificado como piso; sem classificação, o plano horizontal mais baixo.
     private func updateFloor(_ anchors: [ARAnchor]) {
+        for case let plane as ARPlaneAnchor in anchors where plane.alignment == .vertical {
+            let normal = plane.transform.columns.1
+            realWalls[plane.identifier] = (atan2(Double(normal.z), Double(normal.x)),
+                                           plane.planeExtent.width * plane.planeExtent.height)
+        }
         for case let plane as ARPlaneAnchor in anchors where plane.alignment == .horizontal {
             let y = (plane.transform * SIMD4<Float>(plane.center, 1)).y
             let area = plane.planeExtent.width * plane.planeExtent.height
@@ -693,8 +845,8 @@ final class ARMeasureController: NSObject, ObservableObject {
 // O ARKit chama o delegate na fila principal (delegateQueue é nil).
 extension ARMeasureController: ARSessionDelegate {
     nonisolated func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        let camera = frame.camera
-        MainActor.assumeIsolated { frameUpdated(camera) }
+        let camera = frame.camera, time = frame.timestamp
+        MainActor.assumeIsolated { frameUpdated(camera, at: time) }
     }
 
     nonisolated func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
@@ -711,4 +863,10 @@ extension ARMeasureController: ARSessionDelegate {
     }
 
     nonisolated func sessionShouldAttemptRelocalization(_ session: ARSession) -> Bool { true }
+}
+
+// Girar com dois dedos começa quase sempre com um dedo já arrastando: os dois gestos valem juntos.
+extension ARMeasureController: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }

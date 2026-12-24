@@ -29,61 +29,54 @@ enum ARNodes {
 
     // MARK: Linhas e etiquetas
 
+    /// Cubo e esfera de lado 1, reaproveitados por todas as linhas e pontos de um material.
+    /// Criar geometria nova a cada quadro era o que mais causava engasgos.
+    private static var cubes: [ObjectIdentifier: SCNGeometry] = [:]
+    private static var spheres: [ObjectIdentifier: SCNGeometry] = [:]
+
+    private static func cube(_ material: SCNMaterial) -> SCNGeometry {
+        if let cached = cubes[ObjectIdentifier(material)] { return cached }
+        let box = SCNBox(width: 1, height: 1, length: 1, chamferRadius: 0)
+        box.materials = [material]
+        cubes[ObjectIdentifier(material)] = box
+        return box
+    }
+
+    private static func sphere(_ material: SCNMaterial) -> SCNGeometry {
+        if let cached = spheres[ObjectIdentifier(material)] { return cached }
+        let sphere = SCNSphere(radius: 1)
+        sphere.segmentCount = 12
+        sphere.materials = [material]
+        spheres[ObjectIdentifier(material)] = sphere
+        return sphere
+    }
+
     static func line(_ a: SIMD3<Float>, _ b: SIMD3<Float>, width: Float = 0.006, _ material: SCNMaterial) -> SCNNode {
         let node = SCNNode()
         let length = simd_distance(a, b)
         guard length > 0.001 else { return node }
-        let box = SCNBox(width: CGFloat(width), height: CGFloat(width), length: CGFloat(length), chamferRadius: 0)
-        box.materials = [material]
-        node.geometry = box
+        node.geometry = cube(material)
         node.simdPosition = (a + b) / 2
         // Uma linha é igual nos dois sentidos; inverter evita o giro indefinido de 180°.
         var direction = (b - a) / length
         if direction.z < 0 { direction = -direction }
         node.simdOrientation = simd_quatf(from: SIMD3(0, 0, 1), to: direction)
+        node.simdScale = SIMD3(width, width, length)
         return node
     }
 
-    static func dot(_ p: SIMD3<Float>, radius: CGFloat = 0.012, _ material: SCNMaterial) -> SCNNode {
-        let sphere = SCNSphere(radius: radius)
-        sphere.segmentCount = 12
-        sphere.materials = [material]
-        let node = SCNNode(geometry: sphere)
+    static func dot(_ p: SIMD3<Float>, radius: Float = 0.012, _ material: SCNMaterial) -> SCNNode {
+        let node = SCNNode(geometry: sphere(material))
         node.simdPosition = p
+        node.simdScale = SIMD3(repeating: radius)
         return node
     }
 
-    private static let images = NSCache<NSString, UIImage>()
+    private static let labels = NSCache<NSString, SCNPlane>()
 
     /// Etiqueta branca sempre virada para a câmera. O tamanho é ajustado a cada quadro pela distância.
     static func label(_ text: String, at p: SIMD3<Float>) -> SCNNode {
-        let image: UIImage
-        if let cached = images.object(forKey: text as NSString) {
-            image = cached
-        } else {
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: UIFont.monospacedDigitSystemFont(ofSize: 40, weight: .semibold),
-                .foregroundColor: UIColor.black,
-            ]
-            let string = NSAttributedString(string: text, attributes: attributes)
-            let textSize = string.size()
-            let size = CGSize(width: ceil(textSize.width) + 40, height: 60)
-            image = UIGraphicsImageRenderer(size: size).image { _ in
-                UIColor.white.setFill()
-                UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 30).fill()
-                string.draw(at: CGPoint(x: 20, y: (size.height - textSize.height) / 2))
-            }
-            images.setObject(image, forKey: text as NSString)
-        }
-        // Altura 1; a escala por quadro define o tamanho real.
-        let plane = SCNPlane(width: image.size.width / image.size.height, height: 1)
-        let material = SCNMaterial()
-        material.lightingModel = .constant
-        material.diffuse.contents = image
-        material.isDoubleSided = true
-        material.readsFromDepthBuffer = false
-        material.writesToDepthBuffer = false
-        plane.materials = [material]
+        let plane = labels.object(forKey: text as NSString) ?? makeLabel(text)
         let node = SCNNode(geometry: plane)
         node.name = labelName
         node.renderingOrder = 100
@@ -93,13 +86,42 @@ enum ARNodes {
         return node
     }
 
+    private static func makeLabel(_ text: String) -> SCNPlane {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 48, weight: .semibold),
+            .foregroundColor: UIColor.black,
+        ]
+        let string = NSAttributedString(string: text, attributes: attributes)
+        let textSize = string.size()
+        let size = CGSize(width: ceil(textSize.width) + 48, height: 72)
+        // Escala 1: na escala da tela a imagem teria nove vezes mais pixels, sem ganho visível.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            UIColor.white.setFill()
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 36).fill()
+            string.draw(at: CGPoint(x: 24, y: (size.height - textSize.height) / 2))
+        }
+        // Altura 1; a escala por quadro define o tamanho real.
+        let plane = SCNPlane(width: size.width / size.height, height: 1)
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        material.diffuse.contents = image
+        material.isDoubleSided = true
+        material.readsFromDepthBuffer = false
+        material.writesToDepthBuffer = false
+        plane.materials = [material]
+        labels.setObject(plane, forKey: text as NSString)
+        return plane
+    }
+
     /// Linha com a medida no meio.
-    static func dimension(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ material: SCNMaterial) -> SCNNode {
+    static func dimension(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ material: SCNMaterial, text: String? = nil) -> SCNNode {
         let node = SCNNode()
         node.addChildNode(line(a, b, material))
         node.addChildNode(dot(a, radius: 0.008, material))
         node.addChildNode(dot(b, radius: 0.008, material))
-        node.addChildNode(label(PlanFormat.meters(Double(simd_distance(a, b))), at: (a + b) / 2))
+        node.addChildNode(label(text ?? PlanFormat.meters(Double(simd_distance(a, b))), at: (a + b) / 2))
         return node
     }
 
@@ -221,6 +243,34 @@ enum ARNodes {
             geometry.materials = [material]
             return SCNNode(geometry: geometry)
         }
+    }
+
+    /// Caixa em marcação, refeita enquanto a mira anda: só peças reaproveitadas, sem criar malha.
+    /// `texts`: largura, profundidade e altura.
+    static func preview(_ item: DrawnPlan.Item, texts: [String]) -> SCNNode {
+        let node = SCNNode()
+        node.simdPosition = SIMD3(Float(item.center.x), Float(item.base), Float(item.center.y))
+        node.simdOrientation = simd_quatf(angle: Float(-item.angle), axis: SIMD3(0, 1, 0))
+        let x = Float(item.width) / 2, z = Float(item.depth) / 2, h = Float(item.height), gap: Float = 0.05
+        let flatArea = item.height < 0.03
+        let body = SCNNode(geometry: cube(flatArea ? areaFill : fill))
+        body.simdPosition.y = h / 2
+        body.simdScale = SIMD3(2 * x, max(h, 0.002), 2 * z)
+        node.addChildNode(body)
+        let base = [SIMD2(-x, -z), SIMD2(x, -z), SIMD2(x, z), SIMD2(-x, z)]
+        for i in 0..<4 {
+            let a = base[i], b = base[(i + 1) % 4]
+            node.addChildNode(line(SIMD3(a.x, h, a.y), SIMD3(b.x, h, b.y), orange))
+            if flatArea { continue }
+            node.addChildNode(line(SIMD3(a.x, 0, a.y), SIMD3(b.x, 0, b.y), orange))
+            node.addChildNode(line(SIMD3(a.x, 0, a.y), SIMD3(a.x, h, a.y), orange))
+        }
+        node.addChildNode(dimension(SIMD3(-x, 0.005, z + gap), SIMD3(x, 0.005, z + gap), orange, text: texts[0]))
+        node.addChildNode(dimension(SIMD3(x + gap, 0.005, -z), SIMD3(x + gap, 0.005, z), orange, text: texts[1]))
+        if !flatArea {
+            node.addChildNode(dimension(SIMD3(-x - gap, 0, z + gap), SIMD3(-x - gap, h, z + gap), orange, text: texts[2]))
+        }
+        return node
     }
 
     private static func addEdges(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>, flat: Bool, to mesh: inout Mesh) {

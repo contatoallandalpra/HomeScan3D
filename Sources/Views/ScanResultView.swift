@@ -35,6 +35,7 @@ struct ScanResultView: View {
     let subject: Subject
 
     @EnvironmentObject private var store: ProjectStore
+    @EnvironmentObject private var router: AppRouter
     @Environment(\.dismiss) private var dismiss
     @Namespace private var modeSpace
 
@@ -398,7 +399,11 @@ struct ScanResultView: View {
             HStack(spacing: 12) {
                 modePicker
                 Spacer(minLength: 0)
-                Button { Task { await openAR() } } label: {
+                Button {
+                    // O Quick Look solta o cômodo inteiro, opaco e desalinhado, em cima da câmera.
+                    // A aba de AR encaixa a planta nas paredes reais; o Quick Look fica só para o exemplo.
+                    if let arProject { router.openInAR(arProject) } else { Task { await openAR() } }
+                } label: {
                     Image(systemName: "arkit").frame(width: 44, height: 44)
                         .background(Color.hsSurface, in: Circle())
                 }
@@ -798,6 +803,15 @@ struct ScanResultView: View {
     }
 
     // MARK: - AR e exportação
+
+    private var arProject: ARProject? {
+        switch subject {
+        case .room(let item): return .room(item.id)
+        case .house(let group): return .house(group.id)
+        case .manual(let project): return .manual(project.id)
+        case .sample: return nil
+        }
+    }
 
     /// Quick Look com a aba AR: coloca o modelo no ambiente em tamanho real.
     @MainActor

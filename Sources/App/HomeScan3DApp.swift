@@ -16,17 +16,39 @@ struct HomeScan3DApp: App {
 
 /// Abas do app. A câmera do AR só fica ligada enquanto a aba dela está aberta.
 private struct RootView: View {
-    private enum Tab { case projects, ar }
-    @State private var tab: Tab = .projects
+    @StateObject private var router = AppRouter()
 
     var body: some View {
-        TabView(selection: $tab) {
+        TabView(selection: $router.tab) {
             HomeView()
                 .tabItem { Label("Projetos", systemImage: "square.stack.3d.up") }
-                .tag(Tab.projects)
-            ARMeasureScreen(active: tab == .ar)
+                .tag(AppRouter.Tab.projects)
+            ARMeasureScreen(active: router.tab == .ar)
                 .tabItem { Label("Medir em AR", systemImage: "arkit") }
-                .tag(Tab.ar)
+                .tag(AppRouter.Tab.ar)
         }
+        .environmentObject(router)
+    }
+}
+
+/// Aba aberta e o projeto que outra tela pediu para abrir em AR.
+@MainActor
+final class AppRouter: ObservableObject {
+    enum Tab { case projects, ar }
+    @Published var tab: Tab = .projects
+    @Published var arRequest: ARProject?
+
+    func openInAR(_ project: ARProject) {
+        arRequest = project
+        tab = .ar
+    }
+}
+
+/// Projeto que pode ser aberto na aba "Medir em AR".
+enum ARProject: Equatable {
+    case room(UUID), house(UUID), manual(UUID)
+
+    var id: UUID {
+        switch self { case .room(let id), .house(let id), .manual(let id): return id }
     }
 }

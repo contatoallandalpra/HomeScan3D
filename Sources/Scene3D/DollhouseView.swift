@@ -25,6 +25,8 @@ struct DollhouseView: UIViewRepresentable {
         view.backgroundColor = .clear
         view.isOpaque = false
         view.antialiasingMode = .multisampling4X
+        // Até 120 quadros por segundo nas telas ProMotion (depende também do Info.plist).
+        view.preferredFramesPerSecond = 120
         view.autoenablesDefaultLighting = false
         view.allowsCameraControl = true
         view.defaultCameraController.interactionMode = .orbitTurntable

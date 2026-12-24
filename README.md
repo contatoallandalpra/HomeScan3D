@@ -6,7 +6,7 @@ Compila no GitHub Actions e instala pelo Windows com o Sideloadly. Não precisa 
 ## Novidades da versão 1.4
 
 - Aba **Medir em AR**: trena, caixas com altura, paredes marcadas no chão e móveis translúcidos em tamanho real, com medidas e a distância livre até a parede ou o móvel mais próximo.
-- Abra um projeto nessa aba e marque os dois cantos de uma parede para encaixar a planta no cômodo. O que mudar no AR aparece na planta e no 3D, e vice-versa.
+- Abra um projeto nessa aba (ou toque no botão de AR do projeto) e marque os dois cantos de uma parede, em qualquer altura, para encaixar a planta no cômodo. O que mudar no AR aparece na planta e no 3D, e vice-versa.
 - As medidas em AR são aproximadas. Confira com trena antes de comprar algo justo.
 
 ## Novidades da versão 1.3
